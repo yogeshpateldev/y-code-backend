@@ -829,6 +829,8 @@ async function start() {
     console.log(`Fastify API Server running on http://${HOST}:${PORT} (MySQL Mode)`);
     console.log(`=========================================\n`);
   } catch (err) {
+    console.error("FATAL STARTUP ERROR EXCEPTION THROWN:");
+    console.error(err);
     server.log.error(err);
     process.exit(1);
   }

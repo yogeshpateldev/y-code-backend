@@ -113,7 +113,7 @@ export async function initDb(): Promise<void> {
   const database = process.env.MYSQL_DATABASE || "cip_db";
 
   console.log(`Connecting to MySQL on ${host}:${port} to ensure database "${database}" exists...`);
-  
+
   // Establish baseline connection without database target to verify creation
   const tempConn = await mysql.createConnection({ host, port, user, password });
   await tempConn.query(`CREATE DATABASE IF NOT EXISTS \`${database}\``);
@@ -123,103 +123,109 @@ export async function initDb(): Promise<void> {
 
   const activePool = getPool();
 
-  // 1. Users Table
-  await activePool.query(`
-    CREATE TABLE IF NOT EXISTS users (
-      id VARCHAR(64) PRIMARY KEY,
-      name VARCHAR(255) NOT NULL,
-      email VARCHAR(255) UNIQUE NOT NULL,
-      passwordHash VARCHAR(255) NOT NULL,
-      createdAt VARCHAR(64) NOT NULL
-    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
-  `);
+  try {
+    // 1. Users Table
+    await activePool.query(`
+      CREATE TABLE IF NOT EXISTS users (
+        id VARCHAR(64) PRIMARY KEY,
+        name VARCHAR(255) NOT NULL,
+        email VARCHAR(255) UNIQUE NOT NULL,
+        passwordHash VARCHAR(255) NOT NULL,
+        createdAt VARCHAR(64) NOT NULL
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+    `);
 
-  // 2. Repositories Table
-  await activePool.query(`
-    CREATE TABLE IF NOT EXISTS repositories (
-      id VARCHAR(255) PRIMARY KEY,
-      name VARCHAR(255) NOT NULL,
-      owner VARCHAR(255) NOT NULL,
-      path VARCHAR(1024) NOT NULL,
-      status VARCHAR(64) NOT NULL,
-      language VARCHAR(64) NOT NULL,
-      stars INT DEFAULT 0,
-      files INT DEFAULT 0,
-      nodes INT DEFAULT 0,
-      edges INT DEFAULT 0,
-      lastIndexed VARCHAR(64),
-      description TEXT,
-      logs LONGTEXT,
-      userId VARCHAR(64) DEFAULT ''
-    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
-  `);
+    // 2. Repositories Table
+    await activePool.query(`
+      CREATE TABLE IF NOT EXISTS repositories (
+        id VARCHAR(255) PRIMARY KEY,
+        name VARCHAR(255) NOT NULL,
+        owner VARCHAR(255) NOT NULL,
+        path VARCHAR(1024) NOT NULL,
+        status VARCHAR(64) NOT NULL,
+        language VARCHAR(64) NOT NULL,
+        stars INT DEFAULT 0,
+        files INT DEFAULT 0,
+        nodes INT DEFAULT 0,
+        edges INT DEFAULT 0,
+        lastIndexed VARCHAR(64),
+        description TEXT,
+        logs LONGTEXT,
+        userId VARCHAR(64) DEFAULT ''
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+    `);
 
-  // 3. Conversations Table
-  await activePool.query(`
-    CREATE TABLE IF NOT EXISTS conversations (
-      id VARCHAR(64) PRIMARY KEY,
-      userId VARCHAR(64) NOT NULL,
-      repoId VARCHAR(255) NOT NULL,
-      title VARCHAR(255) NOT NULL,
-      createdAt VARCHAR(64) NOT NULL,
-      FOREIGN KEY (userId) REFERENCES users(id) ON DELETE CASCADE,
-      FOREIGN KEY (repoId) REFERENCES repositories(id) ON DELETE CASCADE
-    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
-  `);
+    // 3. Conversations Table
+    await activePool.query(`
+      CREATE TABLE IF NOT EXISTS conversations (
+        id VARCHAR(64) PRIMARY KEY,
+        userId VARCHAR(64) NOT NULL,
+        repoId VARCHAR(255) NOT NULL,
+        title VARCHAR(255) NOT NULL,
+        createdAt VARCHAR(64) NOT NULL,
+        FOREIGN KEY (userId) REFERENCES users(id) ON DELETE CASCADE,
+        FOREIGN KEY (repoId) REFERENCES repositories(id) ON DELETE CASCADE
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+    `);
 
-  // 4. Messages Table
-  await activePool.query(`
-    CREATE TABLE IF NOT EXISTS messages (
-      id VARCHAR(64) PRIMARY KEY,
-      conversationId VARCHAR(64) NOT NULL,
-      role VARCHAR(64) NOT NULL,
-      content LONGTEXT NOT NULL,
-      refs LONGTEXT NOT NULL,
-      createdAt VARCHAR(64) NOT NULL,
-      FOREIGN KEY (conversationId) REFERENCES conversations(id) ON DELETE CASCADE
-    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
-  `);
+    // 4. Messages Table
+    await activePool.query(`
+      CREATE TABLE IF NOT EXISTS messages (
+        id VARCHAR(64) PRIMARY KEY,
+        conversationId VARCHAR(64) NOT NULL,
+        role VARCHAR(64) NOT NULL,
+        content LONGTEXT NOT NULL,
+        refs LONGTEXT NOT NULL,
+        createdAt VARCHAR(64) NOT NULL,
+        FOREIGN KEY (conversationId) REFERENCES conversations(id) ON DELETE CASCADE
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+    `);
 
-  // 5. Nodes Table
-  await activePool.query(`
-    CREATE TABLE IF NOT EXISTS nodes (
-      id VARCHAR(255) PRIMARY KEY,
-      repoId VARCHAR(255) DEFAULT '',
-      type VARCHAR(64) NOT NULL,
-      name VARCHAR(255) NOT NULL,
-      filePath VARCHAR(1024) NOT NULL,
-      startLine INT NOT NULL,
-      endLine INT NOT NULL,
-      content LONGTEXT NOT NULL,
-      FOREIGN KEY (repoId) REFERENCES repositories(id) ON DELETE CASCADE
-    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
-  `);
+    // 5. Nodes Table
+    await activePool.query(`
+      CREATE TABLE IF NOT EXISTS nodes (
+        id VARCHAR(255) PRIMARY KEY,
+        repoId VARCHAR(255) DEFAULT '',
+        type VARCHAR(64) NOT NULL,
+        name VARCHAR(255) NOT NULL,
+        filePath VARCHAR(1024) NOT NULL,
+        startLine INT NOT NULL,
+        endLine INT NOT NULL,
+        content LONGTEXT NOT NULL,
+        FOREIGN KEY (repoId) REFERENCES repositories(id) ON DELETE CASCADE
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+    `);
 
-  // 6. Edges Table
-  await activePool.query(`
-    CREATE TABLE IF NOT EXISTS edges (
-      source VARCHAR(255) NOT NULL,
-      target VARCHAR(255) NOT NULL,
-      type VARCHAR(64) NOT NULL,
-      PRIMARY KEY (source, target, type),
-      FOREIGN KEY (source) REFERENCES nodes(id) ON DELETE CASCADE,
-      FOREIGN KEY (target) REFERENCES nodes(id) ON DELETE CASCADE
-    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
-  `);
+    // 6. Edges Table
+    await activePool.query(`
+      CREATE TABLE IF NOT EXISTS edges (
+        source VARCHAR(255) NOT NULL,
+        target VARCHAR(255) NOT NULL,
+        type VARCHAR(64) NOT NULL,
+        PRIMARY KEY (source, target, type),
+        FOREIGN KEY (source) REFERENCES nodes(id) ON DELETE CASCADE,
+        FOREIGN KEY (target) REFERENCES nodes(id) ON DELETE CASCADE
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+    `);
 
-  // 7. Vectors Table
-  await activePool.query(`
-    CREATE TABLE IF NOT EXISTS vectors (
-      node_id VARCHAR(255) PRIMARY KEY,
-      repoId VARCHAR(255) DEFAULT '',
-      embedding LONGTEXT NOT NULL,
-      filePath VARCHAR(1024) NOT NULL,
-      content LONGTEXT NOT NULL,
-      FOREIGN KEY (node_id) REFERENCES nodes(id) ON DELETE CASCADE
-    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
-  `);
+    // 7. Vectors Table
+    await activePool.query(`
+      CREATE TABLE IF NOT EXISTS vectors (
+        node_id VARCHAR(255) PRIMARY KEY,
+        repoId VARCHAR(255) DEFAULT '',
+        embedding LONGTEXT NOT NULL,
+        filePath VARCHAR(1024) NOT NULL,
+        content LONGTEXT NOT NULL,
+        FOREIGN KEY (node_id) REFERENCES nodes(id) ON DELETE CASCADE
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+    `);
 
-  console.log("MySQL tables seeded successfully.");
+    console.log("MySQL tables seeded successfully.");
+  } catch (dbErr: any) {
+    console.error("FATAL ERROR: Failed during MySQL table seeding!");
+    console.error(dbErr);
+    throw dbErr;
+  }
 }
 
 /**
@@ -244,7 +250,7 @@ export async function createUser(user: DbUser): Promise<void> {
  * Retrieves all conversations for a user, filtered optionally by repoId.
  */
 export async function getConversations(userId: string, repoId?: string): Promise<DbConversation[]> {
-  const sql = repoId 
+  const sql = repoId
     ? "SELECT * FROM conversations WHERE userId = ? AND repoId = ? ORDER BY createdAt DESC"
     : "SELECT * FROM conversations WHERE userId = ? ORDER BY createdAt DESC";
   const params = repoId ? [userId, repoId] : [userId];
@@ -330,12 +336,12 @@ export async function getAllNodes(): Promise<DbNode[]> {
  * Fetches all vector records for similarity comparison.
  */
 export async function getAllVectors(repoId?: string): Promise<DbVector[]> {
-  const sql = repoId 
+  const sql = repoId
     ? "SELECT * FROM vectors WHERE repoId = ?"
     : "SELECT * FROM vectors";
   const params = repoId ? [repoId] : [];
   const rows = await executeQuery(sql, params);
-  
+
   return rows.map((row: any) => ({
     node_id: row.node_id,
     repoId: row.repoId,
