@@ -5,6 +5,7 @@ import { askQuestion } from "./qa/reasoner.js";
 import { hybridSearch } from "./retriever/search.js";
 import { hashPassword, comparePassword } from "./db/crypto.js";
 import fastifyJwt from "@fastify/jwt";
+import cors from "@fastify/cors";
 import * as dotenv from "dotenv";
 import * as path from "path";
 import * as fs from "fs";
@@ -29,6 +30,13 @@ declare module "fastify" {
 }
 
 const server = fastify({ logger: true });
+
+// Register CORS plugin
+server.register(cors, {
+  origin: process.env.ALLOWED_ORIGINS ? process.env.ALLOWED_ORIGINS.split(",") : true,
+  credentials: true,
+  methods: ["GET", "POST", "PUT", "DELETE", "OPTIONS", "PATCH"]
+});
 
 // Register JWT plugin
 server.register(fastifyJwt, {

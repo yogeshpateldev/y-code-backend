@@ -145,6 +145,8 @@ Prepare your settings by creating a `.env` configuration file inside `/backend`:
 PORT=3000
 HOST=127.0.0.1
 JWT_SECRET=specify_a_secure_token_secret_key
+ALLOWED_ORIGINS=https://your-frontend.vercel.app,http://localhost:5173
+
 
 # Portability DB Path (relative to backend folder)
 DB_PATH=./data/cip.db
