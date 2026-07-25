@@ -1,0 +1,16 @@
+# Dependencies
+node_modules/
+
+# Compile output
+dist/
+
+# Local databases and user-cloned repository cache
+data/
+*.db
+*.db-journal
+*.sqlite
+
+# Environment secrets
+.env
+.env.local
+.env.*.local
