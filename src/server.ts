@@ -346,6 +346,8 @@ server.get("/auth/github/callback", async (request, reply) => {
     let redirectUrl = `${frontendUrl}/auth/callback?token=${token}&id=${user.id}&name=${encodeURIComponent(user.name)}&email=${encodeURIComponent(user.email)}`;
     if (isLinkAction) {
       redirectUrl += "&action=link_repo";
+    } else if (stateStr === "register") {
+      redirectUrl += "&action=register";
     }
     reply.redirect(redirectUrl);
   } catch (err: any) {
