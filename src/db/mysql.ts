@@ -52,7 +52,9 @@ export interface DbUser {
   id: string;
   name: string;
   email: string;
-  passwordHash: string;
+  passwordHash?: string;
+  githubId?: string;
+  githubAccessToken?: string;
   createdAt: string;
 }
 
@@ -130,10 +132,33 @@ export async function initDb(): Promise<void> {
         id VARCHAR(64) PRIMARY KEY,
         name VARCHAR(255) NOT NULL,
         email VARCHAR(255) UNIQUE NOT NULL,
-        passwordHash VARCHAR(255) NOT NULL,
+        passwordHash VARCHAR(255) NULL,
+        githubId VARCHAR(255) UNIQUE DEFAULT NULL,
+        githubAccessToken VARCHAR(255) DEFAULT NULL,
         createdAt VARCHAR(64) NOT NULL
       ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
     `);
+
+    // Run schema migrations for existing tables
+    try {
+      await activePool.query("ALTER TABLE users MODIFY COLUMN passwordHash VARCHAR(255) NULL");
+    } catch (err) {
+      console.warn("Could not modify passwordHash column to NULL (might already be NULL or modified):", err);
+    }
+    try {
+      await activePool.query("ALTER TABLE users ADD COLUMN githubId VARCHAR(255) UNIQUE DEFAULT NULL");
+    } catch (err: any) {
+      if (err.errno !== 1060 && err.code !== "ER_DUP_COLUMN_NAME") {
+        console.warn("Could not add githubId column to users table:", err);
+      }
+    }
+    try {
+      await activePool.query("ALTER TABLE users ADD COLUMN githubAccessToken VARCHAR(255) DEFAULT NULL");
+    } catch (err: any) {
+      if (err.errno !== 1060 && err.code !== "ER_DUP_COLUMN_NAME") {
+        console.warn("Could not add githubAccessToken column to users table:", err);
+      }
+    }
 
     // 2. Repositories Table
     await activePool.query(`
@@ -178,6 +203,18 @@ export async function initDb(): Promise<void> {
         refs LONGTEXT NOT NULL,
         createdAt VARCHAR(64) NOT NULL,
         FOREIGN KEY (conversationId) REFERENCES conversations(id) ON DELETE CASCADE
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+    `);
+
+    // 4b. Notifications Table
+    await activePool.query(`
+      CREATE TABLE IF NOT EXISTS notifications (
+        id INT AUTO_INCREMENT PRIMARY KEY,
+        userId VARCHAR(64) NOT NULL,
+        message VARCHAR(1024) NOT NULL,
+        isRead TINYINT(1) DEFAULT 0,
+        createdAt VARCHAR(64) NOT NULL,
+        FOREIGN KEY (userId) REFERENCES users(id) ON DELETE CASCADE
       ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
     `);
 
@@ -241,9 +278,52 @@ export async function getUserByEmail(email: string): Promise<DbUser | null> {
  */
 export async function createUser(user: DbUser): Promise<void> {
   await executeQuery(
-    "INSERT INTO users (id, name, email, passwordHash, createdAt) VALUES (?, ?, ?, ?, ?)",
-    [user.id, user.name, user.email.toLowerCase(), user.passwordHash, user.createdAt]
+    "INSERT INTO users (id, name, email, passwordHash, githubId, githubAccessToken, createdAt) VALUES (?, ?, ?, ?, ?, ?, ?)",
+    [user.id, user.name, user.email.toLowerCase(), user.passwordHash || null, user.githubId || null, user.githubAccessToken || null, user.createdAt]
   );
+}
+
+/**
+ * Retrieves a user by their GitHub ID.
+ */
+export async function getUserByGithubId(githubId: string): Promise<DbUser | null> {
+  const rows = await executeQuery("SELECT * FROM users WHERE githubId = ?", [githubId]);
+  return rows.length > 0 ? rows[0] : null;
+}
+
+/**
+ * Finds a user by their GitHub ID or email (linking them if found by email),
+ * or creates a new user.
+ */
+export async function findOrCreateGithubUser(githubId: string, email: string, name: string): Promise<DbUser> {
+  // 1. Try to find user by githubId
+  let user = await getUserByGithubId(githubId);
+  if (user) {
+    // Optionally we can update name/email if they changed on GitHub
+    return user;
+  }
+
+  // 2. Try to find user by email to link GitHub account
+  user = await getUserByEmail(email);
+  if (user) {
+    await executeQuery("UPDATE users SET githubId = ? WHERE id = ?", [githubId, user.id]);
+    user.githubId = githubId;
+    return user;
+  }
+
+  // 3. Create a new user record
+  const userId = `usr_${Math.random().toString(36).substring(2, 15)}`;
+  const newUser: DbUser = {
+    id: userId,
+    name,
+    email,
+    passwordHash: undefined,
+    githubId,
+    createdAt: new Date().toISOString(),
+  };
+
+  await createUser(newUser);
+  return newUser;
 }
 
 /**

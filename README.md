@@ -10,9 +10,9 @@ The backend codebase is organized into modular subsystems under `src/`:
 
 ```
 ├── src/
-│   ├── db/              # Database drivers (SQLite & MySQL), schemas, and crypto utility
+│   ├── db/              # Database drivers (MySQL), schemas, and crypto utility
 │   │   ├── connection.ts # DB engine resolver and connector
-│   │   ├── schema.ts     # Tables schema definitions (SQLite & MySQL compatible)
+│   │   ├── schema.ts     # Tables schema definitions (MySQL compatible)
 │   │   ├── crypto.ts     # Scrypt hashing and secure timing comparisons
 │   │   └── embeddings.ts # Embeddings generation strategy (Gemini, Voyage, OpenAI, Mock)
 │   │
@@ -32,9 +32,9 @@ The backend codebase is organized into modular subsystems under `src/`:
 │   │   └── reasoner.ts  # Compiles search contexts, queries Gemini/Groq, formats citations
 │   │
 │   ├── server.ts        # Fastify API Server initialization & routes
-│   └── cli.ts           # Commander CLI application interface
-│
-├── data/                # Git cache & Local SQLite database target
+│   │   └── cli.ts           # Commander CLI application interface
+│   │
+├── data/                # Git cache directory
 ├── dist/                # TS compilation target output folder
 ├── tsconfig.json        # TypeScript configuration compiler rules
 └── package.json         # NPM scripts, CLI commands, and backend dependencies

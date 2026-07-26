@@ -151,7 +151,21 @@ export async function indexRepository(dirPathOrUrl: string, userId: string = "")
     if (isGitUrl) {
       await executeQuery("UPDATE repositories SET status = ? WHERE id = ?", ["cloning", repoId]);
       await logProgress(repoId, `Detected Git URL. Cloning repository ${dirPathOrUrl} to ${absoluteDir}...`);
-      await cloneRepository(dirPathOrUrl, absoluteDir);
+      
+      let cloneUrl = dirPathOrUrl;
+      if (userId && dirPathOrUrl.includes("github.com")) {
+        try {
+          const userRows = await executeQuery("SELECT githubAccessToken FROM users WHERE id = ?", [userId]);
+          const githubAccessToken = userRows.length > 0 ? userRows[0].githubAccessToken : null;
+          if (githubAccessToken) {
+            cloneUrl = dirPathOrUrl.replace("https://github.com/", `https://oauth2:${githubAccessToken}@github.com/`);
+          }
+        } catch (err) {
+          console.warn("Failed to retrieve githubAccessToken for cloning authorization:", err);
+        }
+      }
+
+      await cloneRepository(cloneUrl, absoluteDir);
       await logProgress(repoId, `Successfully cloned repository ${repoId}.`);
 
       // Try to parse git owner and name from cloned remote
@@ -321,6 +335,17 @@ export async function indexRepository(dirPathOrUrl: string, userId: string = "")
       WHERE id = ?
     `, ["indexed", files.length, allExtractedNodes.length, edgeCount, primaryLang, new Date().toLocaleString(), repoId]);
 
+    try {
+      if (userId) {
+        await executeQuery(
+          "INSERT INTO notifications (userId, message, createdAt) VALUES (?, ?, ?)",
+          [userId, `Repository "${repoName || repoId}" successfully indexed!`, new Date().toISOString()]
+        );
+      }
+    } catch (notifyErr) {
+      console.error("Failed to insert success notification:", notifyErr);
+    }
+
     await logProgress(repoId, "SUCCESS: Repository indexed successfully.");
   } catch (err: any) {
     await executeQuery(`
@@ -328,6 +353,18 @@ export async function indexRepository(dirPathOrUrl: string, userId: string = "")
       SET status = ?
       WHERE id = ?
     `, ["failed", repoId]);
+
+    try {
+      if (userId) {
+        await executeQuery(
+          "INSERT INTO notifications (userId, message, createdAt) VALUES (?, ?, ?)",
+          [userId, `Failed to index repository "${repoName || repoId || dirPathOrUrl}".`, new Date().toISOString()]
+        );
+      }
+    } catch (notifyErr) {
+      console.error("Failed to insert error notification:", notifyErr);
+    }
+
     await logProgress(repoId, `ERROR: Indexing failed: ${err.message || String(err)}`);
     throw err;
   }
