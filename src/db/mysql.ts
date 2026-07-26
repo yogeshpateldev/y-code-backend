@@ -80,7 +80,7 @@ export interface DbMessage {
  */
 export function getPool(): mysql.Pool {
   if (!pool) {
-    pool = mysql.createPool({
+    const config: mysql.PoolOptions = {
       host: process.env.MYSQL_HOST || "127.0.0.1",
       port: parseInt(process.env.MYSQL_PORT || "3306", 10),
       user: process.env.MYSQL_USER || "root",
@@ -89,7 +89,15 @@ export function getPool(): mysql.Pool {
       waitForConnections: true,
       connectionLimit: 15,
       queueLimit: 0,
-    });
+    };
+
+    if (process.env.MYSQL_SSL === "true" || (config.host !== "127.0.0.1" && config.host !== "localhost")) {
+      config.ssl = {
+        rejectUnauthorized: false
+      };
+    }
+
+    pool = mysql.createPool(config);
   }
   return pool;
 }
@@ -116,8 +124,15 @@ export async function initDb(): Promise<void> {
 
   console.log(`Connecting to MySQL on ${host}:${port} to ensure database "${database}" exists...`);
 
+  const connectionConfig: mysql.ConnectionOptions = { host, port, user, password };
+  if (process.env.MYSQL_SSL === "true" || (host !== "127.0.0.1" && host !== "localhost")) {
+    connectionConfig.ssl = {
+      rejectUnauthorized: false
+    };
+  }
+
   // Establish baseline connection without database target to verify creation
-  const tempConn = await mysql.createConnection({ host, port, user, password });
+  const tempConn = await mysql.createConnection(connectionConfig);
   await tempConn.query(`CREATE DATABASE IF NOT EXISTS \`${database}\``);
   await tempConn.end();
 
