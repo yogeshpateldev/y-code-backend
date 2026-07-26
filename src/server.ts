@@ -53,7 +53,8 @@ server.decorate("authenticate", async (request: any, reply: any) => {
 });
 
 const PORT = parseInt(process.env.PORT || "3000", 10);
-const HOST = process.env.HOST || "127.0.0.1";
+// Use 0.0.0.0 in cloud hosting to allow external load balancer connections
+const HOST = process.env.PORT ? "0.0.0.0" : (process.env.HOST || "127.0.0.1");
 const DB_PATH = process.env.DB_PATH || "./data/cip.db";
 
 // Authentication endpoints
