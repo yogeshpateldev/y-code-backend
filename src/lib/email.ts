@@ -6,6 +6,7 @@ const smtpPort = parseInt(process.env.SMTP_PORT || "587", 10);
 const smtpUser = process.env.SMTP_USER;
 const smtpPass = process.env.SMTP_PASS;
 const smtpFrom = process.env.SMTP_FROM || "YCode <no-reply@ycode.dev>";
+const brevoApiKey = process.env.BREVO_API_KEY; // Optional HTTP REST API Key (xkeysib-)
 
 let transporter: nodemailer.Transporter | null = null;
 
@@ -19,21 +20,21 @@ if (smtpHost && smtpUser && smtpPass) {
       user: smtpUser,
       pass: smtpPass,
     },
+    connectionTimeout: 4000, // 4 seconds timeout to connect
+    greetingTimeout: 3000,   // 3 seconds timeout to get greeting
+    socketTimeout: 5000,     // 5 seconds socket inactivity timeout
   });
   console.log(`[SMTP] Mailer initialized with host: ${smtpHost}`);
+} else if (brevoApiKey) {
+  console.log(`[SMTP] Brevo HTTP API initialized with API key.`);
 } else {
-  console.log(`[SMTP] No SMTP config found. Falling back to log simulator.`);
+  console.log(`[SMTP] No SMTP config or Brevo API key found. Falling back to log simulator.`);
 }
 
 /**
  * Sends a registration OTP to the user's email.
  */
 export async function sendOtpEmail(to: string, otp: string): Promise<boolean> {
-  if (!transporter) {
-    // Return false to indicate that it fell back to logging
-    return false;
-  }
-
   const mailOptions = {
     from: smtpFrom,
     to,
@@ -62,12 +63,66 @@ export async function sendOtpEmail(to: string, otp: string): Promise<boolean> {
     `,
   };
 
-  try {
-    await transporter.sendMail(mailOptions);
-    console.log(`[SMTP] Verification email sent successfully to ${to}`);
-    return true;
-  } catch (error) {
-    console.error(`[SMTP] Error sending email to ${to}:`, error);
-    throw error;
+  // 1. If Brevo HTTP API is configured, use it first (essential for platforms like Render free tier with blocked ports)
+  if (brevoApiKey) {
+    try {
+      let senderName = "YCode";
+      let senderEmail = "no-reply@ycode.dev";
+      const match = smtpFrom.match(/(.*)<(.*)>/);
+      if (match) {
+        senderName = match[1].trim();
+        senderEmail = match[2].trim();
+      } else if (smtpFrom.includes("@")) {
+        senderEmail = smtpFrom.trim();
+        senderName = "YCode";
+      }
+
+      console.log(`[Brevo API] Sending email via HTTP REST API to ${to}...`);
+      const response = await fetch("https://api.brevo.com/v3/smtp/email", {
+        method: "POST",
+        headers: {
+          "accept": "application/json",
+          "api-key": brevoApiKey,
+          "content-type": "application/json"
+        },
+        body: JSON.stringify({
+          sender: { name: senderName, email: senderEmail },
+          to: [{ email: to }],
+          subject: mailOptions.subject,
+          htmlContent: mailOptions.html,
+          textContent: mailOptions.text
+        })
+      });
+
+      if (!response.ok) {
+        const errorBody = await response.text();
+        throw new Error(`Brevo HTTP API returned status ${response.status}: ${errorBody}`);
+      }
+
+      const result = await response.json();
+      console.log(`[Brevo API] Email sent successfully via HTTP REST API! MessageId:`, (result as any).messageId);
+      return true;
+    } catch (error) {
+      console.error(`[Brevo API] Error sending email via HTTP REST API to ${to}:`, error);
+      // Fallback to SMTP if SMTP is initialized and available
+      if (!transporter) {
+        throw error;
+      }
+    }
   }
+
+  // 2. Use SMTP transporter if available
+  if (transporter) {
+    try {
+      await transporter.sendMail(mailOptions);
+      console.log(`[SMTP] Verification email sent successfully to ${to}`);
+      return true;
+    } catch (error) {
+      console.error(`[SMTP] Error sending email to ${to}:`, error);
+      throw error;
+    }
+  }
+
+  // Fallback to log simulator if no config is active
+  return false;
 }
