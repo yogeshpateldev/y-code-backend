@@ -1,5 +1,5 @@
 import fastify from "fastify";
-import { initDb, executeQuery, getUserByEmail, createUser, DbUser, getConversations, getConversationMessages, createConversation, deleteConversation, createMessage, DbConversation, DbMessage, findOrCreateGithubUser, getUserByGithubId } from "./db/mysql.js";
+import { initDb, executeQuery, getUserByEmail, createUser, DbUser, getConversations, getConversationMessages, createConversation, deleteConversation, createMessage, DbConversation, DbMessage, findOrCreateGithubUser, getUserByGithubId, saveOtp, getOtp, deleteOtp } from "./db/mysql.js";
 import { indexRepository } from "./indexer/index.js";
 import { askQuestion } from "./qa/reasoner.js";
 import { hybridSearch } from "./retriever/search.js";
@@ -9,6 +9,7 @@ import cors from "@fastify/cors";
 import * as dotenv from "dotenv";
 import * as path from "path";
 import * as fs from "fs";
+import { sendOtpEmail } from "./lib/email.js";
 
 dotenv.config();
 
@@ -30,6 +31,158 @@ declare module "fastify" {
 }
 
 const server = fastify({ logger: true });
+
+// Register global error handler
+server.setErrorHandler((error, request, reply) => {
+  if (error.validation) {
+    reply.status(400).send({
+      error: error.message
+    });
+    return;
+  }
+  const statusCode = error.statusCode || 500;
+  server.log.error(error);
+  reply.status(statusCode).send({
+    error: error.message || "An unexpected error occurred."
+  });
+});
+
+// JSON schemas for route validation
+const sendOtpSchema = {
+  body: {
+    type: "object",
+    required: ["email"],
+    properties: {
+      email: { type: "string", minLength: 1 }
+    }
+  }
+};
+
+const registerSchema = {
+  body: {
+    type: "object",
+    required: ["name", "email", "password", "otp"],
+    properties: {
+      name: { type: "string", minLength: 1 },
+      email: { type: "string", minLength: 1 },
+      password: { type: "string", minLength: 8 },
+      otp: { type: "string", minLength: 6, maxLength: 6 }
+    }
+  }
+};
+
+const loginSchema = {
+  body: {
+    type: "object",
+    required: ["email", "password"],
+    properties: {
+      email: { type: "string", minLength: 1 },
+      password: { type: "string", minLength: 1 }
+    }
+  }
+};
+
+const forgotPasswordSchema = {
+  body: {
+    type: "object",
+    required: ["email"],
+    properties: {
+      email: { type: "string", minLength: 1 }
+    }
+  }
+};
+
+const resetPasswordSchema = {
+  body: {
+    type: "object",
+    required: ["email", "otp", "password"],
+    properties: {
+      email: { type: "string", minLength: 1 },
+      otp: { type: "string", minLength: 6, maxLength: 6 },
+      password: { type: "string", minLength: 8 }
+    }
+  }
+};
+
+const createConversationSchema = {
+  body: {
+    type: "object",
+    required: ["title", "repoId"],
+    properties: {
+      title: { type: "string", minLength: 1 },
+      repoId: { type: "string", minLength: 1 }
+    }
+  }
+};
+
+const createMessageSchema = {
+  body: {
+    type: "object",
+    required: ["query"],
+    properties: {
+      query: { type: "string", minLength: 1 }
+    }
+  }
+};
+
+const indexRepoSchema = {
+  body: {
+    type: "object",
+    required: ["path"],
+    properties: {
+      path: { type: "string", minLength: 1 }
+    }
+  }
+};
+
+const searchSchema = {
+  querystring: {
+    type: "object",
+    required: ["q"],
+    properties: {
+      q: { type: "string", minLength: 1 },
+      repoId: { type: "string" }
+    }
+  }
+};
+
+const querySchema = {
+  body: {
+    type: "object",
+    required: ["query", "repoId"],
+    properties: {
+      query: { type: "string", minLength: 1 },
+      repoId: { type: "string", minLength: 1 }
+    }
+  }
+};
+
+const fileSchema = {
+  querystring: {
+    type: "object",
+    required: ["path"],
+    properties: {
+      path: { type: "string", minLength: 1 },
+      start: { type: "string" },
+      end: { type: "string" }
+    }
+  }
+};
+
+const saveSettingsSchema = {
+  body: {
+    type: "object",
+    properties: {
+      llmProvider: { type: "string" },
+      geminiModel: { type: "string" },
+      groqModel: { type: "string" },
+      geminiKey: { type: "string" },
+      groqKey: { type: "string" },
+      voyageKey: { type: "string" },
+      openaiKey: { type: "string" }
+    }
+  }
+};
 
 // Register CORS plugin
 server.register(cors, {
@@ -59,12 +212,65 @@ const DB_PATH = process.env.DB_PATH || "./data/cip.db";
 
 // Authentication endpoints
 
-// 1. Register
-server.post<{ Body: { name?: string; email?: string; password?: string } }>("/auth/register", async (request, reply) => {
-  const { name, email, password } = request.body;
-  if (!name || !email || !password) {
+// 0. Send OTP
+server.post<{ Body: { email?: string } }>("/auth/send-otp", { schema: sendOtpSchema }, async (request, reply) => {
+  const { email } = request.body;
+  if (!email) {
     reply.status(400);
-    return { error: "Missing required fields: name, email, password." };
+    return { error: "Missing required field: email." };
+  }
+
+  try {
+    const existingUser = await getUserByEmail(email);
+    if (existingUser) {
+      reply.status(409);
+      return { error: "Email is already registered." };
+    }
+
+    // Generate 6-digit verification code
+    const otp = Math.floor(100000 + Math.random() * 900000).toString();
+    const expiresAt = Date.now() + 10 * 60 * 1000; // 10 minutes from now
+
+    await saveOtp(email, otp, expiresAt);
+
+    let sentRealEmail = false;
+    try {
+      sentRealEmail = await sendOtpEmail(email, otp);
+    } catch (err) {
+      console.warn("Could not send real email via SMTP, falling back to simulator:", err);
+    }
+
+    // Always log to console as a backup
+    console.log(`\n========================================`);
+    console.log(`[EMAIL SIMULATOR] Verification OTP for ${email}: ${otp}`);
+    console.log(`Expires in 10 minutes.`);
+    if (sentRealEmail) {
+      console.log(`Status: Sent via SMTP!`);
+    } else {
+      console.log(`Status: Simulated logs only (SMTP not configured).`);
+    }
+    console.log(`========================================\n`);
+
+    return {
+      success: true,
+      message: sentRealEmail
+        ? "Verification code has been sent to your email address."
+        : "Verification code has been generated. Check server console logs (or dev toast) for the code.",
+      otp: !sentRealEmail ? otp : undefined
+    };
+  } catch (err: any) {
+    server.log.error(err);
+    reply.status(500);
+    return { error: `Failed to send verification code: ${err.message || err}` };
+  }
+});
+
+// 1. Register
+server.post<{ Body: { name?: string; email?: string; password?: string; otp?: string } }>("/auth/register", { schema: registerSchema }, async (request, reply) => {
+  const { name, email, password, otp } = request.body;
+  if (!name || !email || !password || !otp) {
+    reply.status(400);
+    return { error: "Missing required fields: name, email, password, otp." };
   }
   if (password.length < 8) {
     reply.status(400);
@@ -77,6 +283,27 @@ server.post<{ Body: { name?: string; email?: string; password?: string } }>("/au
       reply.status(409);
       return { error: "Email is already registered." };
     }
+
+    // Verify OTP
+    const otpRecord = await getOtp(email);
+    if (!otpRecord) {
+      reply.status(400);
+      return { error: "No verification code sent for this email. Please request a code first." };
+    }
+
+    if (otpRecord.otp !== otp) {
+      reply.status(400);
+      return { error: "Invalid verification code. Please check and try again." };
+    }
+
+    if (Date.now() > otpRecord.expiresAt) {
+      await deleteOtp(email);
+      reply.status(400);
+      return { error: "Verification code has expired. Please request a new code." };
+    }
+
+    // Clean up OTP record on success
+    await deleteOtp(email);
 
     const passwordHash = await hashPassword(password);
     const userId = "usr_" + Math.random().toString(36).substring(2, 11);
@@ -104,7 +331,7 @@ server.post<{ Body: { name?: string; email?: string; password?: string } }>("/au
 });
 
 // 2. Login
-server.post<{ Body: { email?: string; password?: string } }>("/auth/login", async (request, reply) => {
+server.post<{ Body: { email?: string; password?: string } }>("/auth/login", { schema: loginSchema }, async (request, reply) => {
   const { email, password } = request.body;
   if (!email || !password) {
     reply.status(400);
@@ -139,6 +366,111 @@ server.post<{ Body: { email?: string; password?: string } }>("/auth/login", asyn
     server.log.error(err);
     reply.status(500);
     return { error: `Login failed: ${err.message || err}` };
+  }
+});
+
+// 2.5 Forgot Password OTP request
+server.post<{ Body: { email: string } }>("/auth/forgot-password", { schema: forgotPasswordSchema }, async (request, reply) => {
+  const { email } = request.body;
+
+  try {
+    const user = await getUserByEmail(email);
+    if (!user) {
+      reply.status(404);
+      return { error: "No account found with this email address." };
+    }
+
+    if (!user.passwordHash) {
+      reply.status(400);
+      return { error: "This account is linked with GitHub. Please sign in using Continue with GitHub." };
+    }
+
+    // Generate 6-digit verification code
+    const otp = Math.floor(100000 + Math.random() * 900000).toString();
+    const expiresAt = Date.now() + 10 * 60 * 1000; // 10 minutes from now
+
+    await saveOtp(email, otp, expiresAt);
+
+    let sentRealEmail = false;
+    try {
+      sentRealEmail = await sendOtpEmail(email, otp);
+    } catch (err) {
+      console.warn("Could not send real email via SMTP, falling back to simulator:", err);
+    }
+
+    // Always log to console as a backup
+    console.log(`\n========================================`);
+    console.log(`[EMAIL SIMULATOR] Password Reset OTP for ${email}: ${otp}`);
+    console.log(`Expires in 10 minutes.`);
+    if (sentRealEmail) {
+      console.log(`Status: Sent via SMTP!`);
+    } else {
+      console.log(`Status: Simulated logs only (SMTP not configured).`);
+    }
+    console.log(`========================================\n`);
+
+    return {
+      success: true,
+      message: sentRealEmail
+        ? "Verification code has been sent to your email address."
+        : "Verification code has been generated. Check server console logs (or dev toast) for the code.",
+      otp: !sentRealEmail ? otp : undefined
+    };
+  } catch (err: any) {
+    server.log.error(err);
+    reply.status(500);
+    return { error: `Failed to send verification code: ${err.message || err}` };
+  }
+});
+
+// 2.6 Reset Password verified by OTP
+server.post<{ Body: { email: string; otp: string; password?: string } }>("/auth/reset-password", { schema: resetPasswordSchema }, async (request, reply) => {
+  const { email, otp, password } = request.body;
+
+  if (!password) {
+    reply.status(400);
+    return { error: "Password must be at least 8 characters long." };
+  }
+
+  try {
+    const user = await getUserByEmail(email);
+    if (!user) {
+      reply.status(404);
+      return { error: "No account found with this email address." };
+    }
+
+    // Verify OTP
+    const otpRecord = await getOtp(email);
+    if (!otpRecord) {
+      reply.status(400);
+      return { error: "No verification code sent for this email. Please request a code first." };
+    }
+
+    if (otpRecord.otp !== otp) {
+      reply.status(400);
+      return { error: "Invalid verification code. Please check and try again." };
+    }
+
+    if (Date.now() > otpRecord.expiresAt) {
+      await deleteOtp(email);
+      reply.status(400);
+      return { error: "Verification code has expired. Please request a new code." };
+    }
+
+    // Clean up OTP record on success
+    await deleteOtp(email);
+
+    const passwordHash = await hashPassword(password);
+    await executeQuery("UPDATE users SET passwordHash = ? WHERE id = ?", [passwordHash, user.id]);
+
+    return {
+      success: true,
+      message: "Password reset successful. You can now log in with your new password."
+    };
+  } catch (err: any) {
+    server.log.error(err);
+    reply.status(500);
+    return { error: `Password reset failed: ${err.message || err}` };
   }
 });
 
@@ -231,7 +563,7 @@ server.get("/auth/github/callback", async (request, reply) => {
     const userResponse = await fetch("https://api.github.com/user", {
       headers: {
         Authorization: `Bearer ${accessToken}`,
-        "User-Agent": "Codex-App",
+        "User-Agent": "YCode-App",
       },
     });
 
@@ -248,7 +580,7 @@ server.get("/auth/github/callback", async (request, reply) => {
       const emailsResponse = await fetch("https://api.github.com/user/emails", {
         headers: {
           Authorization: `Bearer ${accessToken}`,
-          "User-Agent": "Codex-App",
+          "User-Agent": "YCode-App",
         },
       });
 
@@ -278,7 +610,7 @@ server.get("/auth/github/callback", async (request, reply) => {
     let linkedJustNow = false;
 
     if (isLinkAction && linkingUserId) {
-      // Find the existing active user in Codex
+      // Find the existing active user in YCode
       const userRows = await executeQuery("SELECT * FROM users WHERE id = ?", [linkingUserId]);
       if (userRows.length > 0) {
         user = userRows[0] as DbUser;
@@ -333,7 +665,7 @@ server.get("/auth/github/callback", async (request, reply) => {
         user = newUser;
       } else {
         // Trying to log in but account doesn't exist
-        const redirectUrl = `${frontendUrl}/auth/callback?error=${encodeURIComponent("No Codex account found. Please register/sign up first.")}`;
+        const redirectUrl = `${frontendUrl}/auth/callback?error=${encodeURIComponent("No YCode account found. Please register/sign up first.")}`;
         reply.redirect(redirectUrl);
         return;
       }
@@ -375,7 +707,7 @@ server.get("/auth/github/repos", { onRequest: [server.authenticate] }, async (re
     const reposResponse = await fetch("https://api.github.com/user/repos?per_page=100&sort=updated", {
       headers: {
         Authorization: `Bearer ${githubAccessToken}`,
-        "User-Agent": "Codex-App",
+        "User-Agent": "YCode-App",
       },
     });
 
@@ -467,7 +799,7 @@ server.get<{ Querystring: { repoId?: string } }>("/auth/conversations", { onRequ
 });
 
 // 2. Create a new conversation
-server.post<{ Body: { title: string; repoId: string } }>("/auth/conversations", { onRequest: [server.authenticate] }, async (request: any, reply) => {
+server.post<{ Body: { title: string; repoId: string } }>("/auth/conversations", { onRequest: [server.authenticate], schema: createConversationSchema }, async (request: any, reply) => {
   const { title, repoId } = request.body;
   if (!title || !repoId) {
     reply.status(400);
@@ -523,7 +855,7 @@ server.get<{ Params: { id: string } }>("/auth/conversations/:id/messages", { onR
 });
 
 // 4. Send a new message inside a conversation and get AI response
-server.post<{ Params: { id: string }; Body: { query: string } }>("/auth/conversations/:id/messages", { onRequest: [server.authenticate] }, async (request: any, reply) => {
+server.post<{ Params: { id: string }; Body: { query: string } }>("/auth/conversations/:id/messages", { onRequest: [server.authenticate], schema: createMessageSchema }, async (request: any, reply) => {
   const { id: conversationId } = request.params;
   const { query } = request.body;
   if (!query) {
@@ -649,7 +981,7 @@ server.get("/", async () => {
 });
 
 // 2. Ingest and index a repository path
-server.post<{ Body: { path: string } }>("/index", { onRequest: [server.authenticate] }, async (request: any, reply) => {
+server.post<{ Body: { path: string } }>("/index", { onRequest: [server.authenticate], schema: indexRepoSchema }, async (request: any, reply) => {
   const { path: repoPath } = request.body;
   if (!repoPath) {
     reply.status(400);
@@ -667,7 +999,7 @@ server.post<{ Body: { path: string } }>("/index", { onRequest: [server.authentic
 });
 
 // 3. Search codebase (hybrid search)
-server.get<{ Querystring: { q: string; repoId?: string } }>("/search", { onRequest: [server.authenticate] }, async (request: any, reply) => {
+server.get<{ Querystring: { q: string; repoId?: string } }>("/search", { onRequest: [server.authenticate], schema: searchSchema }, async (request: any, reply) => {
   const { q: query, repoId } = request.query;
   if (!query) {
     reply.status(400);
@@ -730,7 +1062,7 @@ server.get<{ Querystring: { q: string; repoId?: string } }>("/search", { onReque
 });
 
 // 4. Ask a question (Claude Q&A with citations)
-server.post<{ Body: { query: string; repoId?: string } }>("/query", { onRequest: [server.authenticate] }, async (request: any, reply) => {
+server.post<{ Body: { query: string; repoId?: string } }>("/query", { onRequest: [server.authenticate], schema: querySchema }, async (request: any, reply) => {
   const { query, repoId } = request.body;
   if (!query) {
     reply.status(400);
@@ -762,7 +1094,7 @@ server.post<{ Body: { query: string; repoId?: string } }>("/query", { onRequest:
 });
 
 // 5. Get file content/segment for Q&A citations
-server.get<{ Querystring: { path: string; start?: string; end?: string } }>("/file", { onRequest: [server.authenticate] }, async (request: any, reply) => {
+server.get<{ Querystring: { path: string; start?: string; end?: string } }>("/file", { onRequest: [server.authenticate], schema: fileSchema }, async (request: any, reply) => {
   const { path: filePath, start, end } = request.query;
   if (!filePath) {
     reply.status(400);
@@ -1088,7 +1420,7 @@ server.get("/settings", { onRequest: [server.authenticate] }, async (request, re
 });
 
 // 12. Save settings config to .env and process.env
-server.post<{ Body: { llmProvider?: string; geminiModel?: string; groqModel?: string; geminiKey?: string; groqKey?: string; voyageKey?: string; openaiKey?: string } }>("/settings", { onRequest: [server.authenticate] }, async (request: any, reply) => {
+server.post<{ Body: { llmProvider?: string; geminiModel?: string; groqModel?: string; geminiKey?: string; groqKey?: string; voyageKey?: string; openaiKey?: string } }>("/settings", { onRequest: [server.authenticate], schema: saveSettingsSchema }, async (request: any, reply) => {
   const { llmProvider, geminiModel, groqModel, geminiKey, groqKey, voyageKey, openaiKey } = request.body;
   
   try {

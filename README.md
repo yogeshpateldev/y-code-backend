@@ -1,6 +1,6 @@
 # Codebase Intelligence Platform (CIP) — Backend Services
 
-This directory contains the Fastify API Server, Ingestion Pipeline, AST parsing engine, and Hybrid RAG retrieval pipeline for Codex. The backend scans JavaScript/TypeScript codebases, parses them into syntax trees (ASTs), builds dependency graphs, calculates semantic embeddings, and exposes REST endpoints and a local CLI interface.
+This directory contains the Fastify API Server, Ingestion Pipeline, AST parsing engine, and Hybrid RAG retrieval pipeline for YCode. The backend scans JavaScript/TypeScript codebases, parses them into syntax trees (ASTs), builds dependency graphs, calculates semantic embeddings, and exposes REST endpoints and a local CLI interface.
 
 ---
 

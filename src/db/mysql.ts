@@ -174,6 +174,15 @@ export async function initDb(): Promise<void> {
         console.warn("Could not add githubAccessToken column to users table:", err);
       }
     }
+    
+    // 1b. Email OTPs Table
+    await activePool.query(`
+      CREATE TABLE IF NOT EXISTS email_otps (
+        email VARCHAR(255) PRIMARY KEY,
+        otp VARCHAR(10) NOT NULL,
+        expiresAt BIGINT NOT NULL
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+    `);
 
     // 2. Repositories Table
     await activePool.query(`
@@ -453,4 +462,39 @@ export async function clearDatabase(): Promise<void> {
   await executeQuery("DELETE FROM edges");
   await executeQuery("DELETE FROM vectors");
   await executeQuery("DELETE FROM nodes");
+}
+
+/**
+ * Saves a verification code (OTP) for an email.
+ */
+export async function saveOtp(email: string, otp: string, expiresAt: number): Promise<void> {
+  await executeQuery(
+    "REPLACE INTO email_otps (email, otp, expiresAt) VALUES (?, ?, ?)",
+    [email.toLowerCase(), otp, expiresAt]
+  );
+}
+
+/**
+ * Retrieves the verification code (OTP) record for an email.
+ */
+export async function getOtp(email: string): Promise<{ otp: string; expiresAt: number } | null> {
+  const rows = await executeQuery(
+    "SELECT otp, expiresAt FROM email_otps WHERE email = ?",
+    [email.toLowerCase()]
+  );
+  if (rows.length === 0) return null;
+  return {
+    otp: rows[0].otp,
+    expiresAt: Number(rows[0].expiresAt),
+  };
+}
+
+/**
+ * Deletes the OTP record for an email.
+ */
+export async function deleteOtp(email: string): Promise<void> {
+  await executeQuery(
+    "DELETE FROM email_otps WHERE email = ?",
+    [email.toLowerCase()]
+  );
 }
