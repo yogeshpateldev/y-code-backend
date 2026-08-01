@@ -56,6 +56,7 @@ export interface DbUser {
   githubId?: string;
   githubAccessToken?: string;
   createdAt: string;
+  role?: string;
 }
 
 export interface DbConversation {
@@ -172,6 +173,14 @@ export async function initDb(): Promise<void> {
     } catch (err: any) {
       if (err.errno !== 1060 && err.code !== "ER_DUP_COLUMN_NAME") {
         console.warn("Could not add githubAccessToken column to users table:", err);
+      }
+    }
+
+    try {
+      await activePool.query("ALTER TABLE users ADD COLUMN role VARCHAR(64) DEFAULT 'user'");
+    } catch (err: any) {
+      if (err.errno !== 1060 && err.code !== "ER_DUP_COLUMN_NAME") {
+        console.warn("Could not add role column to users table:", err);
       }
     }
     
@@ -301,9 +310,22 @@ export async function getUserByEmail(email: string): Promise<DbUser | null> {
  * Creates a new user record.
  */
 export async function createUser(user: DbUser): Promise<void> {
+  const countRows = await executeQuery("SELECT COUNT(*) as count FROM users");
+  const isFirst = countRows[0]?.count === 0;
+  const assignedRole = isFirst ? "admin" : (user.role || "user");
+
   await executeQuery(
-    "INSERT INTO users (id, name, email, passwordHash, githubId, githubAccessToken, createdAt) VALUES (?, ?, ?, ?, ?, ?, ?)",
-    [user.id, user.name, user.email.toLowerCase(), user.passwordHash || null, user.githubId || null, user.githubAccessToken || null, user.createdAt]
+    "INSERT INTO users (id, name, email, passwordHash, githubId, githubAccessToken, createdAt, role) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+    [
+      user.id,
+      user.name,
+      user.email.toLowerCase(),
+      user.passwordHash || null,
+      user.githubId || null,
+      user.githubAccessToken || null,
+      user.createdAt,
+      assignedRole
+    ]
   );
 }
 
