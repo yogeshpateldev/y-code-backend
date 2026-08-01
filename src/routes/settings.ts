@@ -38,6 +38,17 @@ export default async function settingsRoutes(server: FastifyInstance) {
       `, [request.user.id]);
       const vectorCount = vectorCountRow[0]?.count || 0;
 
+      // Count conversations for this user
+      const convCountRow = await executeQuery("SELECT COUNT(*) as count FROM conversations WHERE userId = ?", [request.user.id]);
+      const convCount = convCountRow[0]?.count || 0;
+
+      // Count messages inside conversations owned by this user
+      const msgCountRow = await executeQuery(`
+        SELECT COUNT(*) as count FROM messages 
+        WHERE conversationId IN (SELECT id FROM conversations WHERE userId = ?)
+      `, [request.user.id]);
+      const msgCount = msgCountRow[0]?.count || 0;
+
       // Get DB size & Table breakdowns
       let dbSize = 0;
       const tableSizes: Record<string, number> = {};
@@ -95,17 +106,6 @@ export default async function settingsRoutes(server: FastifyInstance) {
               name === "Rust" ? "#dea584" : // Rust orange
                 name === "Go" ? "#00ADD8" : "#8b949e"
       })).sort((a, b) => b.value - a.value);
-
-      // Count conversations for this user
-      const convCountRow = await executeQuery("SELECT COUNT(*) as count FROM conversations WHERE userId = ?", [request.user.id]);
-      const convCount = convCountRow[0]?.count || 0;
-
-      // Count messages inside conversations owned by this user
-      const msgCountRow = await executeQuery(`
-        SELECT COUNT(*) as count FROM messages 
-        WHERE conversationId IN (SELECT id FROM conversations WHERE userId = ?)
-      `, [request.user.id]);
-      const msgCount = msgCountRow[0]?.count || 0;
 
       // Fetch the 5 most recent user queries
       const recentQueries = await executeQuery(`
