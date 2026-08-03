@@ -183,6 +183,14 @@ export async function initDb(): Promise<void> {
         console.warn("Could not add role column to users table:", err);
       }
     }
+
+    try {
+      await activePool.query("ALTER TABLE users ADD COLUMN deletedReposCount INT DEFAULT 0");
+    } catch (err: any) {
+      if (err.errno !== 1060 && err.code !== "ER_DUP_COLUMN_NAME") {
+        console.warn("Could not add deletedReposCount column to users table:", err);
+      }
+    }
     
     // 1b. Email OTPs Table
     await activePool.query(`
@@ -408,6 +416,47 @@ export async function createConversation(conv: DbConversation): Promise<void> {
  */
 export async function deleteConversation(id: string): Promise<void> {
   await executeQuery("DELETE FROM conversations WHERE id = ?", [id]);
+}
+
+/**
+ * Deletes a repository and ALL associated data (messages, conversations, vectors, edges, nodes, logs).
+ */
+export async function deleteRepositoryCascade(repoId: string): Promise<void> {
+  // Increment deletedReposCount for the owner of the repository
+  try {
+    const repoRows = await executeQuery("SELECT userId FROM repositories WHERE id = ?", [repoId]);
+    if (repoRows.length > 0 && repoRows[0].userId) {
+      const ownerUserId = repoRows[0].userId;
+      await executeQuery("UPDATE users SET deletedReposCount = COALESCE(deletedReposCount, 0) + 1 WHERE id = ?", [ownerUserId]);
+    }
+  } catch (e) {
+    console.warn("Could not update deletedReposCount for user:", e);
+  }
+
+  // 1. Delete messages belonging to conversations for this repository
+  await executeQuery(`
+    DELETE FROM messages 
+    WHERE conversationId IN (SELECT id FROM conversations WHERE repoId = ?)
+  `, [repoId]);
+
+  // 2. Delete conversations for this repository
+  await executeQuery("DELETE FROM conversations WHERE repoId = ?", [repoId]);
+
+  // 3. Delete vectors for this repository
+  await executeQuery("DELETE FROM vectors WHERE repoId = ?", [repoId]);
+
+  // 4. Delete edges related to nodes of this repository
+  await executeQuery(`
+    DELETE FROM edges 
+    WHERE source IN (SELECT id FROM nodes WHERE repoId = ?) 
+       OR target IN (SELECT id FROM nodes WHERE repoId = ?)
+  `, [repoId, repoId]);
+
+  // 5. Delete nodes for this repository
+  await executeQuery("DELETE FROM nodes WHERE repoId = ?", [repoId]);
+
+  // 6. Delete repository record (which also clears repository logs)
+  await executeQuery("DELETE FROM repositories WHERE id = ?", [repoId]);
 }
 
 /**

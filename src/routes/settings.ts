@@ -107,37 +107,95 @@ export default async function settingsRoutes(server: FastifyInstance) {
                 name === "Go" ? "#00ADD8" : "#8b949e"
       })).sort((a, b) => b.value - a.value);
 
-      // Fetch the 5 most recent user queries
-      const recentQueries = await executeQuery(`
-        SELECT content, createdAt FROM messages 
-        WHERE role = 'user' 
-          AND conversationId IN (SELECT id FROM conversations WHERE userId = ?)
-        ORDER BY createdAt DESC LIMIT 5
+      // Fetch the 6 most recent user queries along with their assistant response citations
+      const recentQA = await executeQuery(`
+        SELECT 
+          m_user.conversationId AS conversationId,
+          m_user.content AS question,
+          m_user.createdAt AS createdAt,
+          m_ast.refs AS refs,
+          m_ast.content AS answerContent
+        FROM messages m_user
+        LEFT JOIN messages m_ast 
+          ON m_ast.conversationId = m_user.conversationId 
+         AND m_ast.role = 'assistant' 
+         AND m_ast.createdAt >= m_user.createdAt
+        WHERE m_user.role = 'user' 
+          AND m_user.conversationId IN (SELECT id FROM conversations WHERE userId = ?)
+        ORDER BY m_user.createdAt DESC LIMIT 6
       `, [request.user.id]);
 
-      const formattedRecentQueries = recentQueries.map((row: any) => ({
-        q: row.content,
-        createdAt: row.createdAt
-      }));
+      const fileRegex = /\b([\w.\-/\\\\]+\.(?:ts|tsx|js|jsx|json|md|py|go|java|c|cpp|cs|html|css|sql|sh))(?::(\d+)(?:-(\d+))?)?\b/gi;
+
+      const formattedRecentQueries = recentQA.map((row: any) => {
+        const citedFiles: string[] = [];
+        const seen = new Set<string>();
+
+        try {
+          const parsed = JSON.parse(row.refs || "[]");
+          if (Array.isArray(parsed)) {
+            parsed.forEach((r: any) => {
+              if (r.file) {
+                const bName = path.basename(r.file);
+                if (!seen.has(bName)) {
+                  seen.add(bName);
+                  citedFiles.push(bName);
+                }
+              }
+            });
+          }
+        } catch (e) {}
+
+        if (citedFiles.length === 0 && row.answerContent) {
+          let match;
+          const reCopy = new RegExp(fileRegex.source, "gi");
+          while ((match = reCopy.exec(row.answerContent)) !== null) {
+            const bName = path.basename(match[1]);
+            if (!seen.has(bName)) {
+              seen.add(bName);
+              citedFiles.push(bName);
+            }
+          }
+        }
+
+        return {
+          conversationId: row.conversationId,
+          q: row.question,
+          createdAt: row.createdAt,
+          citedFiles: citedFiles.slice(0, 3)
+        };
+      });
 
       // Fetch citation reference aggregates
       const refsRows = await executeQuery(`
-        SELECT refs FROM messages 
+        SELECT content, refs FROM messages 
         WHERE role = 'assistant' 
           AND conversationId IN (SELECT id FROM conversations WHERE userId = ?)
-          AND refs IS NOT NULL AND refs != '[]'
       `, [request.user.id]);
 
       const fileCitationCounts: Record<string, number> = {};
+
       refsRows.forEach((row: any) => {
         try {
           const parsedRefs = JSON.parse(row.refs || "[]");
-          parsedRefs.forEach((ref: any) => {
-            if (ref.file) {
-              const fileName = path.basename(ref.file);
-              fileCitationCounts[fileName] = (fileCitationCounts[fileName] || 0) + 1;
+          if (Array.isArray(parsedRefs) && parsedRefs.length > 0) {
+            parsedRefs.forEach((ref: any) => {
+              if (ref.file) {
+                const fileName = path.basename(ref.file);
+                fileCitationCounts[fileName] = (fileCitationCounts[fileName] || 0) + 1;
+              }
+            });
+          } else if (row.content) {
+            let match;
+            const seenInMsg = new Set<string>();
+            while ((match = fileRegex.exec(row.content)) !== null) {
+              const fileName = path.basename(match[1]);
+              if (!seenInMsg.has(fileName)) {
+                seenInMsg.add(fileName);
+                fileCitationCounts[fileName] = (fileCitationCounts[fileName] || 0) + 1;
+              }
             }
-          });
+          }
         } catch (e) {
           // ignore
         }

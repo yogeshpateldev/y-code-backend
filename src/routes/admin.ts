@@ -1,5 +1,5 @@
 import { FastifyInstance } from "fastify";
-import { executeQuery } from "../db/mysql.js";
+import { executeQuery, deleteRepositoryCascade } from "../db/mysql.js";
 
 export default async function adminRoutes(server: FastifyInstance) {
 
@@ -14,6 +14,7 @@ export default async function adminRoutes(server: FastifyInstance) {
       const vectorCountRow = await executeQuery("SELECT COUNT(*) as count FROM vectors");
       const convCountRow = await executeQuery("SELECT COUNT(*) as count FROM conversations");
       const msgCountRow = await executeQuery("SELECT COUNT(*) as count FROM messages");
+      const deletedReposRow = await executeQuery("SELECT SUM(COALESCE(deletedReposCount, 0)) as count FROM users");
 
       let dbSize = 0;
       try {
@@ -32,6 +33,7 @@ export default async function adminRoutes(server: FastifyInstance) {
         stats: {
           users: userCountRow[0]?.count || 0,
           repositories: repoCountRow[0]?.count || 0,
+          deletedRepositories: deletedReposRow[0]?.count || 0,
           nodes: nodeCountRow[0]?.count || 0,
           edges: edgeCountRow[0]?.count || 0,
           embeddings: vectorCountRow[0]?.count || 0,
@@ -58,6 +60,7 @@ export default async function adminRoutes(server: FastifyInstance) {
           u.email, 
           u.role, 
           u.createdAt,
+          COALESCE(u.deletedReposCount, 0) as deletedReposCount,
           (SELECT COUNT(*) FROM repositories r WHERE r.userId = u.id) as repoCount,
           (SELECT COUNT(*) FROM conversations c WHERE c.userId = u.id) as convCount
         FROM users u
@@ -122,14 +125,7 @@ export default async function adminRoutes(server: FastifyInstance) {
 
       const repos = await executeQuery("SELECT id FROM repositories WHERE userId = ?", [id]);
       for (const repo of repos) {
-        await executeQuery("DELETE FROM vectors WHERE repoId = ?", [repo.id]);
-        await executeQuery(`
-          DELETE FROM edges 
-          WHERE source IN (SELECT id FROM nodes WHERE repoId = ?) 
-             OR target IN (SELECT id FROM nodes WHERE repoId = ?)
-        `, [repo.id, repo.id]);
-        await executeQuery("DELETE FROM nodes WHERE repoId = ?", [repo.id]);
-        await executeQuery("DELETE FROM repositories WHERE id = ?", [repo.id]);
+        await deleteRepositoryCascade(repo.id);
       }
 
       await executeQuery("DELETE FROM users WHERE id = ?", [id]);
@@ -185,14 +181,7 @@ export default async function adminRoutes(server: FastifyInstance) {
         return { error: `Repository not found: ${id}` };
       }
 
-      await executeQuery("DELETE FROM vectors WHERE repoId = ?", [id]);
-      await executeQuery(`
-        DELETE FROM edges 
-        WHERE source IN (SELECT id FROM nodes WHERE repoId = ?) 
-           OR target IN (SELECT id FROM nodes WHERE repoId = ?)
-      `, [id, id]);
-      await executeQuery("DELETE FROM nodes WHERE repoId = ?", [id]);
-      await executeQuery("DELETE FROM repositories WHERE id = ?", [id]);
+      await deleteRepositoryCascade(id);
 
       return { success: true, message: `Successfully deleted repository ${id} by administrator.` };
     } catch (err: any) {

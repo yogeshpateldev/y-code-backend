@@ -113,12 +113,13 @@ export default async function conversationRoutes(server: FastifyInstance) {
       const answer = await askQuestion(query, repoId);
 
       // Extract citations
-      const refRegex = /\[Context #(\d+)\]/g;
-      let match;
       const seen = new Set<string>();
       const citations: any[] = [];
       const searchResults = await hybridSearch(query, 5, repoId);
 
+      // 1. Try Context #N regex
+      const refRegex = /\[Context #(\d+)\]/g;
+      let match;
       while ((match = refRegex.exec(answer)) !== null) {
         const idx = parseInt(match[1], 10) - 1;
         if (idx >= 0 && idx < searchResults.length) {
@@ -131,6 +132,35 @@ export default async function conversationRoutes(server: FastifyInstance) {
           if (!seen.has(key)) {
             seen.add(key);
             citations.push(citation);
+          }
+        }
+      }
+
+      // 2. Try file path pattern matching in answer
+      const fileRegex = /\b([\w.\-/\\\\]+\.(?:ts|tsx|js|jsx|json|md|py|go|java|c|cpp|cs|html|css|sql|sh))(?::(\d+)(?:-(\d+))?)?\b/gi;
+      while ((match = fileRegex.exec(answer)) !== null) {
+        const file = match[1];
+        const start = match[2] || "1";
+        const end = match[3] || start;
+        const lines = start === end ? start : `${start}-${end}`;
+        const key = `${file}:${lines}`;
+        if (!seen.has(key)) {
+          seen.add(key);
+          citations.push({ file, lines });
+        }
+      }
+
+      // 3. Fallback to retrieved search context nodes if no explicit text refs matched
+      if (citations.length === 0 && searchResults && searchResults.length > 0) {
+        for (const sr of searchResults.slice(0, 3)) {
+          if (sr.node && sr.node.filePath) {
+            const file = sr.node.filePath;
+            const lines = sr.node.startLine === sr.node.endLine ? `${sr.node.startLine}` : `${sr.node.startLine}-${sr.node.endLine}`;
+            const key = `${file}:${lines}`;
+            if (!seen.has(key)) {
+              seen.add(key);
+              citations.push({ file, lines });
+            }
           }
         }
       }

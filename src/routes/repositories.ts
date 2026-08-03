@@ -1,5 +1,5 @@
 import { FastifyInstance } from "fastify";
-import { executeQuery } from "../db/mysql.js";
+import { executeQuery, deleteRepositoryCascade } from "../db/mysql.js";
 
 export default async function repositoryRoutes(server: FastifyInstance) {
 
@@ -47,14 +47,7 @@ export default async function repositoryRoutes(server: FastifyInstance) {
         return { error: "Forbidden: You do not own this repository." };
       }
 
-      await executeQuery("DELETE FROM vectors WHERE repoId = ?", [id]);
-      await executeQuery(`
-        DELETE FROM edges 
-        WHERE source IN (SELECT id FROM nodes WHERE repoId = ?) 
-           OR target IN (SELECT id FROM nodes WHERE repoId = ?)
-      `, [id, id]);
-      await executeQuery("DELETE FROM nodes WHERE repoId = ?", [id]);
-      await executeQuery("DELETE FROM repositories WHERE id = ?", [id]);
+      await deleteRepositoryCascade(id);
 
       return { success: true, message: `Successfully deleted repository ${id}` };
     } catch (err: any) {
