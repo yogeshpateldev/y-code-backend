@@ -16,8 +16,17 @@ import coreRoutes from "./routes/core.js";
 import repositoryRoutes from "./routes/repositories.js";
 import settingsRoutes from "./routes/settings.js";
 import adminRoutes from "./routes/admin.js";
+import analyticsRoutes from "./routes/analytics.js";
 
 dotenv.config();
+
+const DEFAULT_JWT_SECRET = "super-secret-key-change-me-in-production";
+const isProduction = process.env.NODE_ENV === "production";
+
+if (isProduction && (!process.env.JWT_SECRET || process.env.JWT_SECRET === DEFAULT_JWT_SECRET)) {
+  console.error("FATAL: Set a strong JWT_SECRET environment variable before running in production.");
+  process.exit(1);
+}
 
 // Extend Fastify types
 declare module "@fastify/jwt" {
@@ -75,7 +84,7 @@ server.register(cors, {
 
 // Register JWT plugin
 server.register(fastifyJwt, {
-  secret: process.env.JWT_SECRET || "super-secret-key-change-me-in-production"
+  secret: process.env.JWT_SECRET || DEFAULT_JWT_SECRET
 });
 
 // Register auth middleware (authenticate + authenticateAdmin decorators)
@@ -90,6 +99,7 @@ server.register(coreRoutes);
 server.register(repositoryRoutes);
 server.register(settingsRoutes);
 server.register(adminRoutes);
+server.register(analyticsRoutes);
 
 const PORT = parseInt(process.env.PORT || "3000", 10);
 // Use 0.0.0.0 in cloud hosting to allow external load balancer connections

@@ -298,6 +298,60 @@ export async function initDb(): Promise<void> {
       ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
     `);
 
+    // 8. Security Findings Table
+    await activePool.query(`
+      CREATE TABLE IF NOT EXISTS security_findings (
+        id INT AUTO_INCREMENT PRIMARY KEY,
+        repoId VARCHAR(255) NOT NULL,
+        filePath VARCHAR(1024) NOT NULL,
+        line INT NOT NULL,
+        severity VARCHAR(64) NOT NULL,
+        ruleName VARCHAR(255) NOT NULL,
+        evidence LONGTEXT NOT NULL,
+        explanation LONGTEXT NOT NULL,
+        remediation LONGTEXT NOT NULL,
+        FOREIGN KEY (repoId) REFERENCES repositories(id) ON DELETE CASCADE
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+    `);
+
+    // 9. Git Commit Analytics Table
+    await activePool.query(`
+      CREATE TABLE IF NOT EXISTS git_analytics (
+        id INT AUTO_INCREMENT PRIMARY KEY,
+        repoId VARCHAR(255) NOT NULL,
+        filePath VARCHAR(1024) NOT NULL,
+        commitsCount INT NOT NULL,
+        contributorsCount INT NOT NULL,
+        lastCommitDate VARCHAR(64) NOT NULL,
+        recentCommitFrequency VARCHAR(64) NOT NULL,
+        contributionDistribution LONGTEXT NOT NULL,
+        FOREIGN KEY (repoId) REFERENCES repositories(id) ON DELETE CASCADE
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+    `);
+
+    // 10. AST Node Metrics Table
+    await activePool.query(`
+      CREATE TABLE IF NOT EXISTS node_metrics (
+        node_id VARCHAR(255) PRIMARY KEY,
+        repoId VARCHAR(255) NOT NULL,
+        complexity INT NOT NULL,
+        linesCount INT NOT NULL,
+        isUnused TINYINT(1) DEFAULT 0,
+        commentLines INT DEFAULT 0,
+        similarityGroup VARCHAR(255) DEFAULT NULL,
+        FOREIGN KEY (node_id) REFERENCES nodes(id) ON DELETE CASCADE,
+        FOREIGN KEY (repoId) REFERENCES repositories(id) ON DELETE CASCADE
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+    `);
+
+    try {
+      await activePool.query("ALTER TABLE node_metrics ADD COLUMN commentLines INT DEFAULT 0");
+    } catch (err: any) {
+      if (err.errno !== 1060 && err.code !== "ER_DUP_COLUMN_NAME") {
+        console.warn("Could not add commentLines column to node_metrics table:", err);
+      }
+    }
+
     console.log("MySQL tables seeded successfully.");
   } catch (dbErr: any) {
     console.error("FATAL ERROR: Failed during MySQL table seeding!");
@@ -451,6 +505,11 @@ export async function deleteRepositoryCascade(repoId: string): Promise<void> {
     WHERE source IN (SELECT id FROM nodes WHERE repoId = ?) 
        OR target IN (SELECT id FROM nodes WHERE repoId = ?)
   `, [repoId, repoId]);
+
+  // 4.1 Delete security findings, git logs, and node metrics
+  await executeQuery("DELETE FROM security_findings WHERE repoId = ?", [repoId]);
+  await executeQuery("DELETE FROM git_analytics WHERE repoId = ?", [repoId]);
+  await executeQuery("DELETE FROM node_metrics WHERE repoId = ?", [repoId]);
 
   // 5. Delete nodes for this repository
   await executeQuery("DELETE FROM nodes WHERE repoId = ?", [repoId]);

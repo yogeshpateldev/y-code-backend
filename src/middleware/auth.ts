@@ -13,6 +13,7 @@ async function authMiddlewarePlugin(server: FastifyInstance) {
       await request.jwtVerify();
     } catch (err) {
       reply.status(401).send({ error: "Unauthorized: Invalid or missing token." });
+      return;
     }
   });
 
@@ -31,6 +32,7 @@ async function authMiddlewarePlugin(server: FastifyInstance) {
     } catch (err: any) {
       server.log.warn(`[SECURITY] Anonymous or invalid access attempt on admin endpoint ${request.method} ${request.url}: ${err.message || err}`);
       reply.status(401).send({ error: "Unauthorized: Invalid or missing token." });
+      return;
     }
   });
 }

@@ -97,6 +97,13 @@ export default async function conversationRoutes(server: FastifyInstance) {
         return { error: "Forbidden: You do not own this conversation." };
       }
 
+      // Fetch prior messages for multi-turn context
+      const priorMessages = await getConversationMessages(conversationId);
+      const recentHistory = priorMessages.slice(-6).map(m => ({
+        role: m.role as "user" | "assistant",
+        content: m.content
+      }));
+
       // Save user query message
       const userMsgId = "msg_" + Math.random().toString(36).substring(2, 11);
       const userDbMsg: DbMessage = {
@@ -109,8 +116,8 @@ export default async function conversationRoutes(server: FastifyInstance) {
       };
       await createMessage(userDbMsg);
 
-      // Run AI QA Engine
-      const answer = await askQuestion(query, repoId);
+      // Run AI QA Engine with history context
+      const answer = await askQuestion(query, repoId, recentHistory);
 
       // Extract citations
       const seen = new Set<string>();

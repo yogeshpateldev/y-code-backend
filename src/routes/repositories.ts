@@ -1,7 +1,18 @@
 import { FastifyInstance } from "fastify";
 import { executeQuery, deleteRepositoryCascade } from "../db/mysql.js";
+import { generateRepoId } from "../lib/repo-id.js";
 
 export default async function repositoryRoutes(server: FastifyInstance) {
+
+  // Resolve stable repository ID for a path or git URL (used before indexing)
+  server.get<{ Querystring: { path: string } }>("/repositories/resolve-id", { onRequest: [server.authenticate] }, async (request: any, reply) => {
+    const sourcePath = request.query.path;
+    if (!sourcePath) {
+      reply.status(400);
+      return { error: "Missing required query parameter 'path'." };
+    }
+    return { success: true, repoId: generateRepoId(request.user.id, sourcePath) };
+  });
 
   // 6. Get all repositories
   server.get("/repositories", { onRequest: [server.authenticate] }, async (request: any, reply) => {
@@ -93,7 +104,7 @@ export default async function repositoryRoutes(server: FastifyInstance) {
       }
 
       // Fetch all nodes belonging to this repo
-      const nodes = await executeQuery("SELECT id, type, name, filePath FROM nodes WHERE repoId = ?", [id]);
+      const nodes = await executeQuery("SELECT id, type, name, filePath, startLine, endLine FROM nodes WHERE repoId = ?", [id]);
 
       // Fetch all edges where source and target are nodes in this repo
       const edges = await executeQuery(`

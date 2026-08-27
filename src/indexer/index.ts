@@ -9,6 +9,8 @@ import {
 import { parseFile, ExtractedNode } from "../parser/tree-sitter.js";
 import { getSourceFiles, cloneRepository } from "../ingestion/git.js";
 import { getEmbeddings } from "../db/embeddings.js";
+import { runCodebaseAnalysis } from "../analyzer/index.js";
+import { generateRepoId, extractRepoName } from "../lib/repo-id.js";
 import * as path from "path";
 import * as fs from "fs";
 
@@ -107,7 +109,7 @@ async function logProgress(repoId: string, message: string): Promise<void> {
 /**
  * Indexes a repository directory.
  */
-export async function indexRepository(dirPathOrUrl: string, userId: string = ""): Promise<void> {
+export async function indexRepository(dirPathOrUrl: string, userId: string = ""): Promise<string> {
   let targetPath = dirPathOrUrl;
   let repoId = "";
   let repoName = "";
@@ -116,17 +118,17 @@ export async function indexRepository(dirPathOrUrl: string, userId: string = "")
                     dirPathOrUrl.startsWith("git@") || 
                     dirPathOrUrl.includes("github.com");
 
+  if (!userId) {
+    userId = "cli-local";
+  }
+
+  repoId = generateRepoId(userId, dirPathOrUrl);
+  repoName = extractRepoName(dirPathOrUrl);
+
   if (isGitUrl) {
-    repoName = dirPathOrUrl.replace(/\.git$/, "").split("/").pop() || "cloned-repo";
-    if (repoName.includes(":")) {
-      repoName = repoName.split(":").pop() || "cloned-repo";
-    }
-    repoId = repoName;
-    targetPath = path.resolve(`./data/cloned-repos/${repoName}`);
+    targetPath = path.resolve(`./data/cloned-repos/${repoId}`);
   } else {
-    const absoluteDir = path.resolve(dirPathOrUrl);
-    repoId = path.basename(absoluteDir);
-    repoName = repoId;
+    targetPath = path.resolve(dirPathOrUrl);
   }
 
   // 1. Resolve Repository Metadata
@@ -328,6 +330,15 @@ export async function indexRepository(dirPathOrUrl: string, userId: string = "")
       }
     }
 
+    // Run codebase static analysis and git collector
+    await logProgress(repoId, "Running codebase static analysis, Git history loggers, and vulnerability audit...");
+    try {
+      await runCodebaseAnalysis(repoId, absoluteDir);
+    } catch (analysisErr) {
+      await logProgress(repoId, `Warning: Codebase static analysis engine returned an error: ${analysisErr}`);
+      console.error(analysisErr);
+    }
+
     // Update repository stats on completion
     await executeQuery(`
       UPDATE repositories
@@ -347,6 +358,7 @@ export async function indexRepository(dirPathOrUrl: string, userId: string = "")
     }
 
     await logProgress(repoId, "SUCCESS: Repository indexed successfully.");
+    return repoId;
   } catch (err: any) {
     await executeQuery(`
       UPDATE repositories

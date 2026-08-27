@@ -3,6 +3,7 @@ import { executeQuery } from "../db/mysql.js";
 import { indexRepository } from "../indexer/index.js";
 import { hybridSearch } from "../retriever/search.js";
 import { askQuestion } from "../qa/reasoner.js";
+import { generateRepoId } from "../lib/repo-id.js";
 import { indexRepoSchema, searchSchema, querySchema, fileSchema } from "../schemas/index.js";
 import * as path from "path";
 import * as fs from "fs";
@@ -23,8 +24,8 @@ export default async function coreRoutes(server: FastifyInstance) {
     }
 
     try {
-      await indexRepository(repoPath, request.user.id);
-      return { success: true, message: `Successfully indexed repository at ${repoPath}` };
+      const repoId = await indexRepository(repoPath, request.user.id);
+      return { success: true, repoId, message: `Successfully indexed repository at ${repoPath}` };
     } catch (err: any) {
       server.log.error(err);
       reply.status(500);
@@ -137,26 +138,57 @@ export default async function coreRoutes(server: FastifyInstance) {
 
     try {
       const absolutePath = path.resolve(filePath);
-      if (!fs.existsSync(absolutePath)) {
-        reply.status(404);
-        return { error: `File not found: ${absolutePath}` };
+      const normalizedPath = filePath.replace(/\\/g, "/");
+
+      // Fetch user's owned repositories
+      const userRepos = await executeQuery("SELECT id, path FROM repositories WHERE userId = ?", [request.user.id]);
+      if (userRepos.length === 0) {
+        reply.status(403);
+        return { error: "Forbidden: No repositories owned by user." };
       }
 
-      // Verify user owns repository containing this file
-      const rows = await executeQuery("SELECT repoId FROM nodes WHERE type = 'file' AND (filePath = ? OR filePath = ?)", [filePath, absolutePath]);
-      const repoId = rows.length > 0 ? rows[0].repoId : "";
+      const userRepoIds = new Set(userRepos.map((r: any) => r.id));
+      let matchedRepo: any = null;
+      let targetAbsolutePath: string | null = null;
 
-      if (repoId) {
-        const checkRows = await executeQuery("SELECT userId FROM repositories WHERE id = ?", [repoId]);
-        const isOwner = checkRows.length > 0 && checkRows[0].userId === request.user.id;
+      // 1. Check exact match or suffix match in nodes table
+      const rows = await executeQuery(
+        "SELECT repoId, filePath FROM nodes WHERE type = 'file' AND (filePath = ? OR filePath = ? OR filePath LIKE ?)",
+        [filePath, absolutePath, `%${normalizedPath}`]
+      );
 
-        if (!isOwner) {
-          reply.status(403);
-          return { error: "Forbidden: You do not own the repository containing this file." };
+      const validNode = rows.find((r: any) => userRepoIds.has(r.repoId));
+      if (validNode) {
+        matchedRepo = userRepos.find((r: any) => r.id === validNode.repoId);
+        targetAbsolutePath = validNode.filePath;
+      } else {
+        // 2. Check candidate paths relative to user's repository root directories
+        for (const repo of userRepos) {
+          const candidatePath = path.resolve(repo.path as string, filePath);
+          if (fs.existsSync(candidatePath)) {
+            matchedRepo = repo;
+            targetAbsolutePath = candidatePath;
+            break;
+          }
         }
       }
 
-      const content = fs.readFileSync(absolutePath, "utf-8");
+      if (!targetAbsolutePath || !fs.existsSync(targetAbsolutePath)) {
+        reply.status(404);
+        return { error: `File not found in any indexed repository: ${filePath}` };
+      }
+
+      const repoRoot = path.resolve(matchedRepo.path as string);
+      const normalizedTarget = path.resolve(targetAbsolutePath);
+      const withinRepo =
+        normalizedTarget === repoRoot ||
+        normalizedTarget.startsWith(repoRoot + path.sep);
+      if (!withinRepo) {
+        reply.status(403);
+        return { error: "Forbidden: File path is outside repository root." };
+      }
+
+      const content = fs.readFileSync(normalizedTarget, "utf-8");
       if (start) {
         const lines = content.split("\n");
         const startIdx = Math.max(0, parseInt(start, 10) - 1);

@@ -374,9 +374,19 @@ export default async function settingsRoutes(server: FastifyInstance) {
     };
   });
 
-  // 12. Save settings config to .env and process.env
+  // 12. Save settings config to .env and process.env (admin-only for API key changes)
   server.post<{ Body: { llmProvider?: string; geminiModel?: string; groqModel?: string; geminiKey?: string; groqKey?: string; voyageKey?: string; openaiKey?: string } }>("/settings", { onRequest: [server.authenticate], schema: saveSettingsSchema }, async (request: any, reply) => {
     const { llmProvider, geminiModel, groqModel, geminiKey, groqKey, voyageKey, openaiKey } = request.body;
+    const isUpdatingSecrets = !!(geminiKey || groqKey || voyageKey || openaiKey);
+
+    if (isUpdatingSecrets && request.user.role !== "admin") {
+      const rows = await executeQuery("SELECT role FROM users WHERE id = ?", [request.user.id]);
+      const role = rows.length > 0 ? rows[0].role : null;
+      if (role !== "admin") {
+        reply.status(403);
+        return { error: "Forbidden: Only administrators can update server API keys." };
+      }
+    }
 
     try {
       const envPath = path.resolve(".env");

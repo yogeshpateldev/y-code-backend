@@ -120,6 +120,17 @@ export async function hybridSearch(query: string, topK: number = 5, repoId?: str
 }
 
 /**
+ * Truncates source code content if it exceeds a certain number of lines.
+ */
+function truncateCode(code: string, maxLines = 80): string {
+  const lines = code.split("\n");
+  if (lines.length > maxLines) {
+    return lines.slice(0, maxLines).join("\n") + "\n\n// [... code truncated to save token space ...]";
+  }
+  return code;
+}
+
+/**
  * Formats search results into a clean markdown format for presentation or LLM prompting.
  */
 export function formatSearchResults(results: SearchResult[], relativeToDir?: string): string {
@@ -141,18 +152,54 @@ ${node.content}
 \`\`\``;
 
     if (res.relatedNodes.length > 0) {
-      md += "\nStructural Connections:";
+      md += "\nStructural Connections (Codebase Dependency Graph Expansion):";
       // Deduplicate connections to keep formatting short
       const seen = new Set<string>();
+      let embeddedCodeBlocksCount = 0;
+
       res.relatedNodes.forEach(rel => {
         const relPath = relativeToDir ? path.relative(relativeToDir, rel.node.filePath) : rel.node.filePath;
         const key = `${rel.edgeType}:${rel.node.type}:${rel.node.name}`;
         if (!seen.has(key)) {
           seen.add(key);
-          if (rel.direction === "out") {
-            md += `\n  - Defines/references [${rel.node.type.toUpperCase()}] "${rel.node.name}" in ${relPath}`;
+          
+          let relationDesc = "";
+          if (rel.edgeType === "defines") {
+            if (rel.direction === "out") {
+              relationDesc = `Defines [${rel.node.type.toUpperCase()}] "${rel.node.name}" in ${relPath}`;
+            } else {
+              relationDesc = `Defined in [${rel.node.type.toUpperCase()}] "${rel.node.name}" in ${relPath}`;
+            }
+          } else if (rel.edgeType === "imports") {
+            if (rel.direction === "out") {
+              relationDesc = `Imports [${rel.node.type.toUpperCase()}] "${rel.node.name}" in ${relPath}`;
+            } else {
+              relationDesc = `Imported by [${rel.node.type.toUpperCase()}] "${rel.node.name}" in ${relPath}`;
+            }
           } else {
-            md += `\n  - Referenced/imported by [${rel.node.type.toUpperCase()}] "${rel.node.name}" in ${relPath}`;
+            if (rel.direction === "out") {
+              relationDesc = `References [${rel.node.type.toUpperCase()}] "${rel.node.name}" in ${relPath}`;
+            } else {
+              relationDesc = `Referenced by [${rel.node.type.toUpperCase()}] "${rel.node.name}" in ${relPath}`;
+            }
+          }
+
+          md += `\n  - ${relationDesc}`;
+
+          // Pull in code if node has content and we haven't reached our budget limit
+          const canEmbedCode = rel.node.content && ["file", "function", "class", "interface"].includes(rel.node.type);
+          
+          // Avoid redundancy: if the main node is a 'file', don't print code of functions defined INSIDE that file
+          const isRedundantDefinition = node.type === "file" && rel.edgeType === "defines" && rel.direction === "out";
+
+          if (canEmbedCode && !isRedundantDefinition && embeddedCodeBlocksCount < 2) {
+            const relLang = path.extname(rel.node.filePath).substring(1) || "javascript";
+            const processedCode = truncateCode(rel.node.content);
+            
+            md += `\n    [Connected Code Content for ${rel.node.type.toUpperCase()} "${rel.node.name}"]:`;
+            md += `\n    \`\`\`${relLang}\n${processedCode.split("\n").map(line => "    " + line).join("\n")}\n    \`\`\``;
+            
+            embeddedCodeBlocksCount++;
           }
         }
       });
