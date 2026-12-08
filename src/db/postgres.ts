@@ -1,10 +1,12 @@
-import mysql from "mysql2/promise";
+import { Pool, PoolConfig, types } from "pg";
 import * as dotenv from "dotenv";
-import * as path from "path";
 
 dotenv.config();
 
-let pool: mysql.Pool | null = null;
+// Parse PostgreSQL BIGINT / INT8 (OID 20) as JavaScript numbers so COUNT(*), SUM(), and expiresAt match MySQL behavior
+types.setTypeParser(20, (val: string) => parseInt(val, 10));
+
+let pool: Pool | null = null;
 
 export interface DbNode {
   id: string;
@@ -76,22 +78,100 @@ export interface DbMessage {
   createdAt: string;
 }
 
-/**
- * Helper to parse and sanitize MySQL configuration from environment variables or DATABASE_URL.
- */
-export function getDbConfig(): mysql.PoolOptions {
-  let host = process.env.MYSQL_HOST || "127.0.0.1";
-  let port = parseInt(process.env.MYSQL_PORT || "3306", 10);
-  let user = process.env.MYSQL_USER || "root";
-  let password = process.env.MYSQL_PASSWORD || "";
-  let database = process.env.MYSQL_DATABASE || "cip_db";
-  let ssl: any = undefined;
+const CAMEL_CASE_MAP: Record<string, string> = {
+  passwordhash: "passwordHash",
+  githubid: "githubId",
+  githubaccesstoken: "githubAccessToken",
+  createdat: "createdAt",
+  deletedreposcount: "deletedReposCount",
+  expiresat: "expiresAt",
+  lastindexed: "lastIndexed",
+  userid: "userId",
+  repoid: "repoId",
+  conversationid: "conversationId",
+  isread: "isRead",
+  filepath: "filePath",
+  startline: "startLine",
+  endline: "endLine",
+  rulename: "ruleName",
+  commitscount: "commitsCount",
+  contributorscount: "contributorsCount",
+  lastcommitdate: "lastCommitDate",
+  recentcommitfrequency: "recentCommitFrequency",
+  contributiondistribution: "contributionDistribution",
+  isunused: "isUnused",
+  linescount: "linesCount",
+  commentlines: "commentLines",
+  similaritygroup: "similarityGroup",
+  edgetype: "edgeType",
+  repocount: "repoCount",
+  convcount: "convCount",
+  ownername: "ownerName",
+  owneremail: "ownerEmail",
+  answercontent: "answerContent",
+  reponame: "repoName",
+  repoowner: "repoOwner",
+};
 
-  const url = process.env.DATABASE_URL || process.env.MYSQL_URL || process.env.MYSQL_URI;
+function normalizeRow<T = Record<string, any>>(row: Record<string, any>): T {
+  const normalized: Record<string, any> = {};
+  for (const [key, value] of Object.entries(row)) {
+    const mappedKey = CAMEL_CASE_MAP[key] || key;
+    normalized[mappedKey] = value;
+  }
+  return normalized as T;
+}
+
+/**
+ * Converts MySQL-style `?` parameter placeholders to PostgreSQL `$1, $2, ...`
+ * while ignoring `?` characters inside single- or double-quoted literals.
+ */
+function convertPlaceholders(sql: string): string {
+  let result = "";
+  let paramIndex = 1;
+  let inSingleQuote = false;
+  let inDoubleQuote = false;
+
+  for (let i = 0; i < sql.length; i++) {
+    const ch = sql[i];
+    const prev = i > 0 ? sql[i - 1] : "";
+
+    if (ch === "'" && !inDoubleQuote && prev !== "\\") {
+      inSingleQuote = !inSingleQuote;
+      result += ch;
+    } else if (ch === '"' && !inSingleQuote && prev !== "\\") {
+      inDoubleQuote = !inDoubleQuote;
+      result += ch;
+    } else if (ch === "?" && !inSingleQuote && !inDoubleQuote) {
+      result += `$${paramIndex++}`;
+    } else {
+      result += ch;
+    }
+  }
+
+  return result;
+}
+
+/**
+ * Helper to parse and sanitize PostgreSQL configuration from environment variables or DATABASE_URL.
+ */
+export function getDbConfig(): PoolConfig & { host: string; port: number; database: string } {
+  let host = process.env.PGHOST || process.env.POSTGRES_HOST || "127.0.0.1";
+  let port = parseInt(process.env.PGPORT || process.env.POSTGRES_PORT || "5432", 10);
+  let user = process.env.PGUSER || process.env.POSTGRES_USER || "postgres";
+  let password = process.env.PGPASSWORD || process.env.POSTGRES_PASSWORD || "";
+  let database = process.env.PGDATABASE || process.env.POSTGRES_DATABASE || "cip_db";
+  let ssl: PoolConfig["ssl"] = undefined;
+
+  const url = process.env.DATABASE_URL || process.env.POSTGRES_URL || process.env.POSTGRES_URI;
   if (url) {
     try {
       const cleanUrl = url.trim().replace(/^['"]|['"]$/g, "");
-      const parsed = new URL(cleanUrl.startsWith("mysql://") || cleanUrl.startsWith("mysqls://") ? cleanUrl : `mysql://${cleanUrl}`);
+      const parsed = new URL(
+        cleanUrl.startsWith("postgres://") || cleanUrl.startsWith("postgresql://")
+          ? cleanUrl
+          : `postgresql://${cleanUrl}`
+      );
       if (parsed.hostname) host = parsed.hostname;
       if (parsed.port) port = parseInt(parsed.port, 10);
       if (parsed.username) user = decodeURIComponent(parsed.username);
@@ -100,12 +180,15 @@ export function getDbConfig(): mysql.PoolOptions {
         database = decodeURIComponent(parsed.pathname.slice(1).split("?")[0]);
       }
     } catch (e) {
-      console.warn("Could not parse DATABASE_URL / MYSQL_URL, falling back to individual variables:", e);
+      console.warn("Could not parse DATABASE_URL / POSTGRES_URL, falling back to individual variables:", e);
     }
   }
 
-  // Clean and sanitize string values
-  host = (host || "127.0.0.1").trim().replace(/^['"]|['"]$/g, "").replace(/^mysql:\/\//, "").replace(/^https?:\/\//, "");
+  host = (host || "127.0.0.1")
+    .trim()
+    .replace(/^['"]|['"]$/g, "")
+    .replace(/^postgres(ql)?:\/\//, "")
+    .replace(/^https?:\/\//, "");
   if (host.includes(":")) {
     const parts = host.split(":");
     host = parts[0];
@@ -113,14 +196,14 @@ export function getDbConfig(): mysql.PoolOptions {
       port = parseInt(parts[1], 10);
     }
   }
-  user = (user || "root").trim().replace(/^['"]|['"]$/g, "");
+  user = (user || "postgres").trim().replace(/^['"]|['"]$/g, "");
   password = typeof password === "string" ? password.trim().replace(/^['"]|['"]$/g, "") : password;
   database = (database || "cip_db").trim().replace(/^['"]|['"]$/g, "");
 
   const isLocal = host === "127.0.0.1" || host === "localhost";
-  if (process.env.MYSQL_SSL === "true" || !isLocal) {
+  if (process.env.PGSSL === "true" || process.env.POSTGRES_SSL === "true" || !isLocal) {
     ssl = {
-      rejectUnauthorized: false
+      rejectUnauthorized: false,
     };
   }
 
@@ -131,19 +214,19 @@ export function getDbConfig(): mysql.PoolOptions {
     password,
     database,
     ssl,
-    waitForConnections: true,
-    connectionLimit: 15,
-    queueLimit: 0,
+    max: 15,
+    idleTimeoutMillis: 30000,
+    connectionTimeoutMillis: 10000,
   };
 }
 
 /**
  * Returns the active connection pool, initializing it if necessary.
  */
-export function getPool(): mysql.Pool {
+export function getPool(): Pool {
   if (!pool) {
     const config = getDbConfig();
-    pool = mysql.createPool(config);
+    pool = new Pool(config);
   }
   return pool;
 }
@@ -153,43 +236,26 @@ export function getPool(): mysql.Pool {
  */
 export async function executeQuery(sql: string, params?: any[]): Promise<any> {
   const activePool = getPool();
-  const [rows] = await activePool.execute(sql, params);
-  return rows;
+  const pgSql = convertPlaceholders(sql);
+  const result = await activePool.query(pgSql, params);
+  return result.rows.map((row) => normalizeRow(row));
 }
 
 /**
- * Verifies that the target database exists, creates it if necessary,
- * and builds all tables in the correct dependency order.
+ * Verifies that the target database is reachable and builds all tables in the correct dependency order.
  */
 export async function initDb(): Promise<void> {
   const config = getDbConfig();
-  const { host, port, user, password, database } = config;
+  const { host, port, database } = config;
 
-  console.log(`Connecting to MySQL on ${host}:${port} to ensure database "${database}" exists...`);
-
-  const connectionConfig: mysql.ConnectionOptions = { 
-    host, 
-    port, 
-    user, 
-    password,
-    ssl: config.ssl 
-  };
-
-  // Try creating database if permissions allow (e.g. local MySQL or admin instances)
-  try {
-    const tempConn = await mysql.createConnection(connectionConfig);
-    await tempConn.query(`CREATE DATABASE IF NOT EXISTS \`${database}\``);
-    await tempConn.end();
-  } catch (err: any) {
-    // In managed cloud providers (like Aiven/AWS RDS/Clever Cloud), database is pre-created and user may not have CREATE DATABASE permissions
-    console.log(`Note: Database pre-check skipped or pre-created (${err.message || err.code}). Connecting directly to pool...`);
-  }
-
-  console.log("MySQL database verified. Seeding tables...");
+  console.log(`Connecting to PostgreSQL on ${host}:${port} (database "${database}")...`);
 
   const activePool = getPool();
 
   try {
+    await activePool.query("SELECT 1");
+    console.log("PostgreSQL database verified. Seeding tables...");
+
     // 1. Users Table
     await activePool.query(`
       CREATE TABLE IF NOT EXISTS users (
@@ -199,54 +265,26 @@ export async function initDb(): Promise<void> {
         passwordHash VARCHAR(255) NULL,
         githubId VARCHAR(255) UNIQUE DEFAULT NULL,
         githubAccessToken VARCHAR(255) DEFAULT NULL,
-        createdAt VARCHAR(64) NOT NULL
-      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+        createdAt VARCHAR(64) NOT NULL,
+        role VARCHAR(64) DEFAULT 'user',
+        deletedReposCount INT DEFAULT 0
+      );
     `);
 
-    // Run schema migrations for existing tables
-    try {
-      await activePool.query("ALTER TABLE users MODIFY COLUMN passwordHash VARCHAR(255) NULL");
-    } catch (err) {
-      console.warn("Could not modify passwordHash column to NULL (might already be NULL or modified):", err);
-    }
-    try {
-      await activePool.query("ALTER TABLE users ADD COLUMN githubId VARCHAR(255) UNIQUE DEFAULT NULL");
-    } catch (err: any) {
-      if (err.errno !== 1060 && err.code !== "ER_DUP_COLUMN_NAME") {
-        console.warn("Could not add githubId column to users table:", err);
-      }
-    }
-    try {
-      await activePool.query("ALTER TABLE users ADD COLUMN githubAccessToken VARCHAR(255) DEFAULT NULL");
-    } catch (err: any) {
-      if (err.errno !== 1060 && err.code !== "ER_DUP_COLUMN_NAME") {
-        console.warn("Could not add githubAccessToken column to users table:", err);
-      }
-    }
+    // Run idempotent schema migrations for existing tables
+    await activePool.query(`ALTER TABLE users ALTER COLUMN passwordHash DROP NOT NULL`).catch(() => {});
+    await activePool.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS githubId VARCHAR(255) UNIQUE DEFAULT NULL`);
+    await activePool.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS githubAccessToken VARCHAR(255) DEFAULT NULL`);
+    await activePool.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS role VARCHAR(64) DEFAULT 'user'`);
+    await activePool.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS deletedReposCount INT DEFAULT 0`);
 
-    try {
-      await activePool.query("ALTER TABLE users ADD COLUMN role VARCHAR(64) DEFAULT 'user'");
-    } catch (err: any) {
-      if (err.errno !== 1060 && err.code !== "ER_DUP_COLUMN_NAME") {
-        console.warn("Could not add role column to users table:", err);
-      }
-    }
-
-    try {
-      await activePool.query("ALTER TABLE users ADD COLUMN deletedReposCount INT DEFAULT 0");
-    } catch (err: any) {
-      if (err.errno !== 1060 && err.code !== "ER_DUP_COLUMN_NAME") {
-        console.warn("Could not add deletedReposCount column to users table:", err);
-      }
-    }
-    
     // 1b. Email OTPs Table
     await activePool.query(`
       CREATE TABLE IF NOT EXISTS email_otps (
         email VARCHAR(255) PRIMARY KEY,
         otp VARCHAR(10) NOT NULL,
         expiresAt BIGINT NOT NULL
-      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+      );
     `);
 
     // 2. Repositories Table
@@ -264,9 +302,9 @@ export async function initDb(): Promise<void> {
         edges INT DEFAULT 0,
         lastIndexed VARCHAR(64),
         description TEXT,
-        logs LONGTEXT,
+        logs TEXT,
         userId VARCHAR(64) DEFAULT ''
-      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+      );
     `);
 
     // 3. Conversations Table
@@ -279,7 +317,7 @@ export async function initDb(): Promise<void> {
         createdAt VARCHAR(64) NOT NULL,
         FOREIGN KEY (userId) REFERENCES users(id) ON DELETE CASCADE,
         FOREIGN KEY (repoId) REFERENCES repositories(id) ON DELETE CASCADE
-      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+      );
     `);
 
     // 4. Messages Table
@@ -288,23 +326,23 @@ export async function initDb(): Promise<void> {
         id VARCHAR(64) PRIMARY KEY,
         conversationId VARCHAR(64) NOT NULL,
         role VARCHAR(64) NOT NULL,
-        content LONGTEXT NOT NULL,
-        refs LONGTEXT NOT NULL,
+        content TEXT NOT NULL,
+        refs TEXT NOT NULL,
         createdAt VARCHAR(64) NOT NULL,
         FOREIGN KEY (conversationId) REFERENCES conversations(id) ON DELETE CASCADE
-      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+      );
     `);
 
     // 4b. Notifications Table
     await activePool.query(`
       CREATE TABLE IF NOT EXISTS notifications (
-        id INT AUTO_INCREMENT PRIMARY KEY,
+        id SERIAL PRIMARY KEY,
         userId VARCHAR(64) NOT NULL,
         message VARCHAR(1024) NOT NULL,
-        isRead TINYINT(1) DEFAULT 0,
+        isRead SMALLINT DEFAULT 0,
         createdAt VARCHAR(64) NOT NULL,
         FOREIGN KEY (userId) REFERENCES users(id) ON DELETE CASCADE
-      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+      );
     `);
 
     // 5. Nodes Table
@@ -317,9 +355,9 @@ export async function initDb(): Promise<void> {
         filePath VARCHAR(1024) NOT NULL,
         startLine INT NOT NULL,
         endLine INT NOT NULL,
-        content LONGTEXT NOT NULL,
+        content TEXT NOT NULL,
         FOREIGN KEY (repoId) REFERENCES repositories(id) ON DELETE CASCADE
-      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+      );
     `);
 
     // 6. Edges Table
@@ -331,7 +369,7 @@ export async function initDb(): Promise<void> {
         PRIMARY KEY (source, target, type),
         FOREIGN KEY (source) REFERENCES nodes(id) ON DELETE CASCADE,
         FOREIGN KEY (target) REFERENCES nodes(id) ON DELETE CASCADE
-      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+      );
     `);
 
     // 7. Vectors Table
@@ -339,42 +377,43 @@ export async function initDb(): Promise<void> {
       CREATE TABLE IF NOT EXISTS vectors (
         node_id VARCHAR(255) PRIMARY KEY,
         repoId VARCHAR(255) DEFAULT '',
-        embedding LONGTEXT NOT NULL,
+        embedding TEXT NOT NULL,
         filePath VARCHAR(1024) NOT NULL,
-        content LONGTEXT NOT NULL,
+        content TEXT NOT NULL,
         FOREIGN KEY (node_id) REFERENCES nodes(id) ON DELETE CASCADE
-      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+      );
     `);
 
     // 8. Security Findings Table
     await activePool.query(`
       CREATE TABLE IF NOT EXISTS security_findings (
-        id INT AUTO_INCREMENT PRIMARY KEY,
+        id SERIAL PRIMARY KEY,
         repoId VARCHAR(255) NOT NULL,
         filePath VARCHAR(1024) NOT NULL,
         line INT NOT NULL,
         severity VARCHAR(64) NOT NULL,
         ruleName VARCHAR(255) NOT NULL,
-        evidence LONGTEXT NOT NULL,
-        explanation LONGTEXT NOT NULL,
-        remediation LONGTEXT NOT NULL,
+        evidence TEXT NOT NULL,
+        explanation TEXT NOT NULL,
+        remediation TEXT NOT NULL,
         FOREIGN KEY (repoId) REFERENCES repositories(id) ON DELETE CASCADE
-      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+      );
     `);
 
     // 9. Git Commit Analytics Table
     await activePool.query(`
       CREATE TABLE IF NOT EXISTS git_analytics (
-        id INT AUTO_INCREMENT PRIMARY KEY,
+        id SERIAL PRIMARY KEY,
         repoId VARCHAR(255) NOT NULL,
         filePath VARCHAR(1024) NOT NULL,
         commitsCount INT NOT NULL,
         contributorsCount INT NOT NULL,
         lastCommitDate VARCHAR(64) NOT NULL,
         recentCommitFrequency VARCHAR(64) NOT NULL,
-        contributionDistribution LONGTEXT NOT NULL,
+        contributionDistribution TEXT NOT NULL,
+        UNIQUE (repoId, filePath),
         FOREIGN KEY (repoId) REFERENCES repositories(id) ON DELETE CASCADE
-      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+      );
     `);
 
     // 10. AST Node Metrics Table
@@ -384,25 +423,19 @@ export async function initDb(): Promise<void> {
         repoId VARCHAR(255) NOT NULL,
         complexity INT NOT NULL,
         linesCount INT NOT NULL,
-        isUnused TINYINT(1) DEFAULT 0,
+        isUnused SMALLINT DEFAULT 0,
         commentLines INT DEFAULT 0,
         similarityGroup VARCHAR(255) DEFAULT NULL,
         FOREIGN KEY (node_id) REFERENCES nodes(id) ON DELETE CASCADE,
         FOREIGN KEY (repoId) REFERENCES repositories(id) ON DELETE CASCADE
-      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+      );
     `);
 
-    try {
-      await activePool.query("ALTER TABLE node_metrics ADD COLUMN commentLines INT DEFAULT 0");
-    } catch (err: any) {
-      if (err.errno !== 1060 && err.code !== "ER_DUP_COLUMN_NAME") {
-        console.warn("Could not add commentLines column to node_metrics table:", err);
-      }
-    }
+    await activePool.query(`ALTER TABLE node_metrics ADD COLUMN IF NOT EXISTS commentLines INT DEFAULT 0`);
 
-    console.log("MySQL tables seeded successfully.");
+    console.log("PostgreSQL tables seeded successfully.");
   } catch (dbErr: any) {
-    console.error("FATAL ERROR: Failed during MySQL table seeding!");
+    console.error("FATAL ERROR: Failed during PostgreSQL table seeding!");
     console.error(dbErr);
     throw dbErr;
   }
@@ -421,7 +454,7 @@ export async function getUserByEmail(email: string): Promise<DbUser | null> {
  */
 export async function createUser(user: DbUser): Promise<void> {
   const countRows = await executeQuery("SELECT COUNT(*) as count FROM users");
-  const isFirst = countRows[0]?.count === 0;
+  const isFirst = Number(countRows[0]?.count || 0) === 0;
   const assignedRole = isFirst ? "admin" : (user.role || "user");
 
   await executeQuery(
@@ -434,7 +467,7 @@ export async function createUser(user: DbUser): Promise<void> {
       user.githubId || null,
       user.githubAccessToken || null,
       user.createdAt,
-      assignedRole
+      assignedRole,
     ]
   );
 }
@@ -452,14 +485,11 @@ export async function getUserByGithubId(githubId: string): Promise<DbUser | null
  * or creates a new user.
  */
 export async function findOrCreateGithubUser(githubId: string, email: string, name: string): Promise<DbUser> {
-  // 1. Try to find user by githubId
   let user = await getUserByGithubId(githubId);
   if (user) {
-    // Optionally we can update name/email if they changed on GitHub
     return user;
   }
 
-  // 2. Try to find user by email to link GitHub account
   user = await getUserByEmail(email);
   if (user) {
     await executeQuery("UPDATE users SET githubId = ? WHERE id = ?", [githubId, user.id]);
@@ -467,7 +497,6 @@ export async function findOrCreateGithubUser(githubId: string, email: string, na
     return user;
   }
 
-  // 3. Create a new user record
   const userId = `usr_${Math.random().toString(36).substring(2, 15)}`;
   const newUser: DbUser = {
     id: userId,
@@ -524,7 +553,6 @@ export async function deleteConversation(id: string): Promise<void> {
  * Deletes a repository and ALL associated data (messages, conversations, vectors, edges, nodes, logs).
  */
 export async function deleteRepositoryCascade(repoId: string): Promise<void> {
-  // Increment deletedReposCount for the owner of the repository
   try {
     const repoRows = await executeQuery("SELECT userId FROM repositories WHERE id = ?", [repoId]);
     if (repoRows.length > 0 && repoRows[0].userId) {
@@ -535,34 +563,26 @@ export async function deleteRepositoryCascade(repoId: string): Promise<void> {
     console.warn("Could not update deletedReposCount for user:", e);
   }
 
-  // 1. Delete messages belonging to conversations for this repository
-  await executeQuery(`
-    DELETE FROM messages 
-    WHERE conversationId IN (SELECT id FROM conversations WHERE repoId = ?)
-  `, [repoId]);
+  await executeQuery(
+    `DELETE FROM messages 
+     WHERE conversationId IN (SELECT id FROM conversations WHERE repoId = ?)`,
+    [repoId]
+  );
 
-  // 2. Delete conversations for this repository
   await executeQuery("DELETE FROM conversations WHERE repoId = ?", [repoId]);
-
-  // 3. Delete vectors for this repository
   await executeQuery("DELETE FROM vectors WHERE repoId = ?", [repoId]);
 
-  // 4. Delete edges related to nodes of this repository
-  await executeQuery(`
-    DELETE FROM edges 
-    WHERE source IN (SELECT id FROM nodes WHERE repoId = ?) 
-       OR target IN (SELECT id FROM nodes WHERE repoId = ?)
-  `, [repoId, repoId]);
+  await executeQuery(
+    `DELETE FROM edges 
+     WHERE source IN (SELECT id FROM nodes WHERE repoId = ?) 
+        OR target IN (SELECT id FROM nodes WHERE repoId = ?)`,
+    [repoId, repoId]
+  );
 
-  // 4.1 Delete security findings, git logs, and node metrics
   await executeQuery("DELETE FROM security_findings WHERE repoId = ?", [repoId]);
   await executeQuery("DELETE FROM git_analytics WHERE repoId = ?", [repoId]);
   await executeQuery("DELETE FROM node_metrics WHERE repoId = ?", [repoId]);
-
-  // 5. Delete nodes for this repository
   await executeQuery("DELETE FROM nodes WHERE repoId = ?", [repoId]);
-
-  // 6. Delete repository record (which also clears repository logs)
   await executeQuery("DELETE FROM repositories WHERE id = ?", [repoId]);
 }
 
@@ -581,8 +601,16 @@ export async function createMessage(msg: DbMessage): Promise<void> {
  */
 export async function insertNode(node: DbNode): Promise<void> {
   await executeQuery(
-    `REPLACE INTO nodes (id, repoId, type, name, filePath, startLine, endLine, content)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+    `INSERT INTO nodes (id, repoId, type, name, filePath, startLine, endLine, content)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT (id) DO UPDATE SET
+       repoId = EXCLUDED.repoId,
+       type = EXCLUDED.type,
+       name = EXCLUDED.name,
+       filePath = EXCLUDED.filePath,
+       startLine = EXCLUDED.startLine,
+       endLine = EXCLUDED.endLine,
+       content = EXCLUDED.content`,
     [node.id, node.repoId || "", node.type, node.name, node.filePath, node.startLine, node.endLine, node.content]
   );
 }
@@ -592,7 +620,9 @@ export async function insertNode(node: DbNode): Promise<void> {
  */
 export async function insertEdge(edge: DbEdge): Promise<void> {
   await executeQuery(
-    "REPLACE INTO edges (source, target, type) VALUES (?, ?, ?)",
+    `INSERT INTO edges (source, target, type)
+     VALUES (?, ?, ?)
+     ON CONFLICT (source, target, type) DO NOTHING`,
     [edge.source, edge.target, edge.type]
   );
 }
@@ -602,7 +632,13 @@ export async function insertEdge(edge: DbEdge): Promise<void> {
  */
 export async function insertVector(vector: DbVector): Promise<void> {
   await executeQuery(
-    "REPLACE INTO vectors (node_id, repoId, embedding, filePath, content) VALUES (?, ?, ?, ?, ?)",
+    `INSERT INTO vectors (node_id, repoId, embedding, filePath, content)
+     VALUES (?, ?, ?, ?, ?)
+     ON CONFLICT (node_id) DO UPDATE SET
+       repoId = EXCLUDED.repoId,
+       embedding = EXCLUDED.embedding,
+       filePath = EXCLUDED.filePath,
+       content = EXCLUDED.content`,
     [vector.node_id, vector.repoId || "", JSON.stringify(vector.embedding), vector.filePath, vector.content]
   );
 }
@@ -647,7 +683,11 @@ export async function clearDatabase(): Promise<void> {
  */
 export async function saveOtp(email: string, otp: string, expiresAt: number): Promise<void> {
   await executeQuery(
-    "REPLACE INTO email_otps (email, otp, expiresAt) VALUES (?, ?, ?)",
+    `INSERT INTO email_otps (email, otp, expiresAt)
+     VALUES (?, ?, ?)
+     ON CONFLICT (email) DO UPDATE SET
+       otp = EXCLUDED.otp,
+       expiresAt = EXCLUDED.expiresAt`,
     [email.toLowerCase(), otp, expiresAt]
   );
 }

@@ -1,5 +1,5 @@
 import { FastifyInstance } from "fastify";
-import { executeQuery } from "../db/mysql.js";
+import { executeQuery } from "../db/postgres.js";
 import { saveSettingsSchema } from "../schemas/index.js";
 import * as path from "path";
 import * as fs from "fs";
@@ -54,10 +54,9 @@ export default async function settingsRoutes(server: FastifyInstance) {
       const tableSizes: Record<string, number> = {};
       try {
         const tableRows = await executeQuery(`
-          SELECT table_name, (data_length + index_length) AS size 
-          FROM information_schema.TABLES 
-          WHERE table_schema = ?
-        `, [process.env.MYSQL_DATABASE || "cip_db"]);
+          SELECT relname AS table_name, pg_total_relation_size(relid) AS size
+          FROM pg_catalog.pg_statio_user_tables
+        `);
         
         tableRows.forEach((row: any) => {
           if (row.table_name && row.size) {

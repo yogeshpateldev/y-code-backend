@@ -2,7 +2,7 @@ import { Command } from "commander";
 import { parseFile } from "./parser/tree-sitter.js";
 import { getSourceFiles } from "./ingestion/git.js";
 import { indexRepository } from "./indexer/index.js";
-import { initDb } from "./db/mysql.js";
+import { initDb } from "./db/postgres.js";
 import { hybridSearch, formatSearchResults } from "./retriever/search.js";
 import { askQuestion } from "./qa/reasoner.js";
 import * as fs from "fs";

@@ -1,5 +1,5 @@
 import { FastifyInstance } from "fastify";
-import { executeQuery, deleteRepositoryCascade } from "../db/mysql.js";
+import { executeQuery, deleteRepositoryCascade } from "../db/postgres.js";
 import { generateRepoId } from "../lib/repo-id.js";
 
 export default async function repositoryRoutes(server: FastifyInstance) {

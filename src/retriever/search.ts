@@ -1,5 +1,5 @@
 import { getEmbedding } from "../db/embeddings.js";
-import { getAllVectors, DbNode, executeQuery, DbVector } from "../db/mysql.js";
+import { getAllVectors, DbNode, executeQuery, DbVector } from "../db/postgres.js";
 import * as path from "path";
 
 export interface SearchResult {

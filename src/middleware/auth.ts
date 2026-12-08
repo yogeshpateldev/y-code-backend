@@ -1,6 +1,6 @@
 import { FastifyInstance } from "fastify";
 import fp from "fastify-plugin";
-import { executeQuery } from "../db/mysql.js";
+import { executeQuery } from "../db/postgres.js";
 
 /**
  * Registers the `authenticate` and `authenticateAdmin` decorators on the Fastify instance.

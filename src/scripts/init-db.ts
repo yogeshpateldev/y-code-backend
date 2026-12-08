@@ -1,5 +1,5 @@
 import * as dotenv from "dotenv";
-import { initDb } from "../db/mysql.js";
+import { initDb } from "../db/postgres.js";
 
 dotenv.config();
 

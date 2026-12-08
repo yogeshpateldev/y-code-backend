@@ -1,7 +1,7 @@
 import { simpleGit } from "simple-git";
 import path from "path";
 import fs from "fs";
-import { executeQuery } from "../db/mysql.js";
+import { executeQuery } from "../db/postgres.js";
 
 interface DbNode {
   id: string;
@@ -95,7 +95,12 @@ export async function runCodebaseAnalysis(repoId: string, localRepoPath: string)
       await executeQuery(
         `INSERT INTO node_metrics (node_id, repoId, complexity, linesCount, commentLines, isUnused) 
          VALUES (?, ?, ?, ?, ?, ?) 
-         ON DUPLICATE KEY UPDATE complexity = VALUES(complexity), linesCount = VALUES(linesCount), commentLines = VALUES(commentLines), isUnused = VALUES(isUnused), similarityGroup = NULL`,
+         ON CONFLICT (node_id) DO UPDATE SET
+           complexity = EXCLUDED.complexity,
+           linesCount = EXCLUDED.linesCount,
+           commentLines = EXCLUDED.commentLines,
+           isUnused = EXCLUDED.isUnused,
+           similarityGroup = NULL`,
         [node.id, repoId, complexity, linesCount, commentLines, isUnused]
       );
 
@@ -144,9 +149,12 @@ export async function runCodebaseAnalysis(repoId: string, localRepoPath: string)
           await executeQuery(
             `INSERT INTO git_analytics (repoId, filePath, commitsCount, contributorsCount, lastCommitDate, recentCommitFrequency, contributionDistribution) 
              VALUES (?, ?, ?, ?, ?, ?, ?)
-             ON DUPLICATE KEY UPDATE commitsCount = VALUES(commitsCount), contributorsCount = VALUES(contributorsCount), 
-                                   lastCommitDate = VALUES(lastCommitDate), recentCommitFrequency = VALUES(recentCommitFrequency), 
-                                   contributionDistribution = VALUES(contributionDistribution)`,
+             ON CONFLICT (repoId, filePath) DO UPDATE SET
+               commitsCount = EXCLUDED.commitsCount,
+               contributorsCount = EXCLUDED.contributorsCount,
+               lastCommitDate = EXCLUDED.lastCommitDate,
+               recentCommitFrequency = EXCLUDED.recentCommitFrequency,
+               contributionDistribution = EXCLUDED.contributionDistribution`,
             [repoId, filePath, commitsCount, contributorsCount, lastCommitDate, recentCommitFrequency, contributionDistribution]
           );
         } catch (gitFileErr) {
@@ -155,7 +163,7 @@ export async function runCodebaseAnalysis(repoId: string, localRepoPath: string)
           await executeQuery(
             `INSERT INTO git_analytics (repoId, filePath, commitsCount, contributorsCount, lastCommitDate, recentCommitFrequency, contributionDistribution) 
              VALUES (?, ?, ?, ?, ?, ?, ?)
-             ON DUPLICATE KEY UPDATE commitsCount = VALUES(commitsCount)`,
+             ON CONFLICT (repoId, filePath) DO UPDATE SET commitsCount = EXCLUDED.commitsCount`,
             [repoId, filePath, 0, 0, new Date().toISOString(), "0", "{}"]
           );
         }
@@ -166,7 +174,7 @@ export async function runCodebaseAnalysis(repoId: string, localRepoPath: string)
         await executeQuery(
           `INSERT INTO git_analytics (repoId, filePath, commitsCount, contributorsCount, lastCommitDate, recentCommitFrequency, contributionDistribution) 
            VALUES (?, ?, ?, ?, ?, ?, ?)
-           ON DUPLICATE KEY UPDATE commitsCount = VALUES(commitsCount)`,
+           ON CONFLICT (repoId, filePath) DO UPDATE SET commitsCount = EXCLUDED.commitsCount`,
           [repoId, filePath, 0, 0, new Date().toISOString(), "0", "{}"]
         );
       }

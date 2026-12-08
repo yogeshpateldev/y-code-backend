@@ -1,5 +1,5 @@
 import { FastifyInstance } from "fastify";
-import { executeQuery, getConversations, getConversationMessages, createConversation, deleteConversation, createMessage, DbConversation, DbMessage } from "../db/mysql.js";
+import { executeQuery, getConversations, getConversationMessages, createConversation, deleteConversation, createMessage, DbConversation, DbMessage } from "../db/postgres.js";
 import { askQuestionWithContext } from "../qa/reasoner.js";
 import { createConversationSchema, createMessageSchema } from "../schemas/index.js";
 

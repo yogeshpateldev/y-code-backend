@@ -1,5 +1,5 @@
 import { FastifyInstance } from "fastify";
-import { executeQuery, deleteRepositoryCascade } from "../db/mysql.js";
+import { executeQuery, deleteRepositoryCascade } from "../db/postgres.js";
 
 export default async function adminRoutes(server: FastifyInstance) {
 
@@ -19,11 +19,9 @@ export default async function adminRoutes(server: FastifyInstance) {
       let dbSize = 0;
       try {
         const sizeRow = await executeQuery(`
-          SELECT SUM(data_length + index_length) AS size 
-          FROM information_schema.TABLES 
-          WHERE table_schema = ?
-        `, [process.env.MYSQL_DATABASE || "cip_db"]);
-        dbSize = sizeRow[0]?.size || 0;
+          SELECT pg_database_size(current_database()) AS size
+        `);
+        dbSize = Number(sizeRow[0]?.size || 0);
       } catch (e) {
         dbSize = 0;
       }

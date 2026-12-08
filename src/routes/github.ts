@@ -1,5 +1,5 @@
 import { FastifyInstance } from "fastify";
-import { executeQuery, getUserByEmail, getUserByGithubId, createUser, DbUser } from "../db/mysql.js";
+import { executeQuery, getUserByEmail, getUserByGithubId, createUser, DbUser } from "../db/postgres.js";
 
 export default async function githubRoutes(server: FastifyInstance) {
 

@@ -1,5 +1,5 @@
 import { FastifyInstance } from "fastify";
-import { executeQuery, getUserByEmail, createUser, DbUser, saveOtp, getOtp, deleteOtp } from "../db/mysql.js";
+import { executeQuery, getUserByEmail, createUser, DbUser, saveOtp, getOtp, deleteOtp } from "../db/postgres.js";
 import { hashPassword, comparePassword } from "../db/crypto.js";
 import { sendOtpEmail } from "../lib/email.js";
 import { sendOtpSchema, registerSchema, loginSchema, forgotPasswordSchema, resetPasswordSchema } from "../schemas/index.js";

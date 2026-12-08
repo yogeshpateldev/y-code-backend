@@ -2,7 +2,7 @@ import fastify from "fastify";
 import fastifyJwt from "@fastify/jwt";
 import cors from "@fastify/cors";
 import * as dotenv from "dotenv";
-import { initDb } from "./db/mysql.js";
+import { initDb } from "./db/postgres.js";
 
 // Middleware
 import authMiddleware from "./middleware/auth.js";
@@ -110,12 +110,12 @@ const HOST = process.env.PORT ? "0.0.0.0" : (process.env.HOST || "127.0.0.1");
  */
 async function start() {
   try {
-    // Ensure MySQL DB connection and schemas are ready before listening
+    // Ensure PostgreSQL DB connection and schemas are ready before listening
     await initDb();
 
     await server.listen({ port: PORT, host: HOST });
     console.log(`\n=========================================`);
-    console.log(`Fastify API Server running on http://${HOST}:${PORT} (MySQL Mode)`);
+    console.log(`Fastify API Server running on http://${HOST}:${PORT} (PostgreSQL Mode)`);
     console.log(`=========================================\n`);
   } catch (err) {
     console.error("FATAL STARTUP ERROR EXCEPTION THROWN:");

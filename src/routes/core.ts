@@ -1,5 +1,5 @@
 import { FastifyInstance } from "fastify";
-import { executeQuery } from "../db/mysql.js";
+import { executeQuery } from "../db/postgres.js";
 import { indexRepository } from "../indexer/index.js";
 import { hybridSearch } from "../retriever/search.js";
 import { askQuestion } from "../qa/reasoner.js";
@@ -12,7 +12,7 @@ export default async function coreRoutes(server: FastifyInstance) {
 
   // 1. Root / health check
   server.get("/", async () => {
-    return { status: "OK", service: "Codebase Intelligence Platform (MySQL Mode)" };
+    return { status: "OK", service: "Codebase Intelligence Platform (PostgreSQL Mode)" };
   });
 
   // 2. Ingest and index a repository path

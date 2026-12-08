@@ -1,5 +1,5 @@
 import { hybridSearch, formatSearchResults, SearchResult } from "../retriever/search.js";
-import { executeQuery } from "../db/mysql.js";
+import { executeQuery } from "../db/postgres.js";
 import * as dotenv from "dotenv";
 
 dotenv.config();

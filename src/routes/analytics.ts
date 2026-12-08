@@ -1,5 +1,5 @@
 import { FastifyInstance } from "fastify";
-import { executeQuery } from "../db/mysql.js";
+import { executeQuery } from "../db/postgres.js";
 
 interface ParamsWithId {
   id: string;

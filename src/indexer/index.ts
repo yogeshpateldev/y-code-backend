@@ -5,7 +5,7 @@ import {
   clearDatabase,
   executeQuery,
   DbNode
-} from "../db/mysql.js";
+} from "../db/postgres.js";
 import { parseFile, ExtractedNode } from "../parser/tree-sitter.js";
 import { getSourceFiles, cloneRepository } from "../ingestion/git.js";
 import { getEmbeddings } from "../db/embeddings.js";
@@ -99,8 +99,8 @@ async function logProgress(repoId: string, message: string): Promise<void> {
   await executeQuery(`
     UPDATE repositories
     SET logs = CASE 
-      WHEN logs IS NULL OR logs = '' THEN ? 
-      ELSE CONCAT(logs, '\n', ?) 
+      WHEN logs IS NULL OR logs = '' THEN ?::text 
+      ELSE logs || E'\n' || ?::text 
     END
     WHERE id = ?
   `, [logLine, logLine, repoId]);
@@ -141,10 +141,19 @@ export async function indexRepository(dirPathOrUrl: string, userId: string = "")
   await executeQuery(`
     INSERT INTO repositories (id, name, owner, path, status, language, stars, files, nodes, edges, lastIndexed, description, logs, userId)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    ON DUPLICATE KEY UPDATE 
-      name=VALUES(name), owner=VALUES(owner), path=VALUES(path), status=VALUES(status), 
-      language=VALUES(language), stars=VALUES(stars), files=VALUES(files), nodes=VALUES(nodes), 
-      edges=VALUES(edges), lastIndexed=VALUES(lastIndexed), description=VALUES(description), userId=VALUES(userId)
+    ON CONFLICT (id) DO UPDATE SET
+      name = EXCLUDED.name,
+      owner = EXCLUDED.owner,
+      path = EXCLUDED.path,
+      status = EXCLUDED.status,
+      language = EXCLUDED.language,
+      stars = EXCLUDED.stars,
+      files = EXCLUDED.files,
+      nodes = EXCLUDED.nodes,
+      edges = EXCLUDED.edges,
+      lastIndexed = EXCLUDED.lastIndexed,
+      description = EXCLUDED.description,
+      userId = EXCLUDED.userId
   `, [repoId, repoName, owner, absoluteDir, "indexing", "TypeScript", 0, 0, 0, 0, new Date().toLocaleTimeString(), description, "", userId]);
 
   try {
