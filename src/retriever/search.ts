@@ -13,12 +13,18 @@ export interface SearchResult {
 }
 
 function dotProduct(a: number[], b: number[]): number {
+  if (!Array.isArray(a) || !Array.isArray(b) || a.length === 0 || b.length === 0) {
+    return 0;
+  }
+  if (a.length !== b.length) {
+    return 0;
+  }
   let sum = 0;
   const len = a.length;
   for (let i = 0; i < len; i++) {
     sum += a[i] * b[i];
   }
-  return sum;
+  return Number.isFinite(sum) ? sum : 0;
 }
 
 /**
@@ -148,7 +154,7 @@ File: ${filePath} (Lines ${node.startLine}-${node.endLine})
 Relevance Score: ${res.score.toFixed(4)}
 Content:
 \`\`\`${path.extname(node.filePath).substring(1) || "javascript"}
-${node.content}
+${truncateCode(node.content, 160)}
 \`\`\``;
 
     if (res.relatedNodes.length > 0) {

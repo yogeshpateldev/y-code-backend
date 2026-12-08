@@ -1,15 +1,17 @@
-import { hybridSearch, formatSearchResults } from "../retriever/search.js";
+import { hybridSearch, formatSearchResults, SearchResult } from "../retriever/search.js";
 import { executeQuery } from "../db/mysql.js";
 import * as dotenv from "dotenv";
 
 dotenv.config();
 
-const GROQ_API_KEY = process.env.GROQ_API_KEY;
-const GEMINI_API_KEY = process.env.GEMINI_API_KEY;
+const DEFAULT_GEMINI_MODEL = "gemini-2.0-flash";
+const DEFAULT_GROQ_MODEL = "llama-3.3-70b-versatile";
 
-// Models
-const GROQ_MODEL = process.env.GROQ_MODEL || "llama-3.3-70b-versatile";
-const GEMINI_MODEL = process.env.GEMINI_MODEL || "gemini-2.0-flash";
+function getConfiguredKey(name: string): string | undefined {
+  const val = process.env[name]?.trim();
+  if (!val || /^your_/i.test(val)) return undefined;
+  return val;
+}
 
 export interface MessageHistoryItem {
   role: "user" | "assistant";
@@ -17,68 +19,102 @@ export interface MessageHistoryItem {
 }
 
 /**
- * Direct call to Gemini's generateContent REST API.
- * Supports multi-turn history and system instruction.
+ * Normalizes multi-turn history so Gemini receives alternating user/model turns starting with user.
  */
-async function callGeminiDirect(query: string, systemPrompt: string, history?: MessageHistoryItem[]): Promise<string> {
-  if (!GEMINI_API_KEY) {
-    throw new Error("GEMINI_API_KEY is not configured.");
-  }
-
-  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent?key=${GEMINI_API_KEY}`;
-  console.log(`Sending context to Gemini direct API (${GEMINI_MODEL})...`);
-
+function buildGeminiContents(query: string, history?: MessageHistoryItem[]): any[] {
   const contents: any[] = [];
   if (history && history.length > 0) {
     for (const item of history) {
-      contents.push({
-        role: item.role === "assistant" ? "model" : "user",
-        parts: [{ text: item.content }],
-      });
+      if (!item.content) continue;
+      const role = item.role === "assistant" ? "model" : "user";
+      if (contents.length === 0 && role === "model") {
+        continue;
+      }
+      const prev = contents[contents.length - 1];
+      if (prev && prev.role === role) {
+        prev.parts[0].text += `\n\n${item.content}`;
+      } else {
+        contents.push({ role, parts: [{ text: item.content }] });
+      }
     }
   }
-  contents.push({
-    role: "user",
-    parts: [{ text: query }],
-  });
 
-  const response = await fetch(endpoint, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify({
-      systemInstruction: {
-        parts: [
-          {
-            text: systemPrompt,
-          },
-        ],
-      },
-      contents,
-      generationConfig: {
-        temperature: 0.25,
-      },
-    }),
-  });
-
-  if (!response.ok) {
-    const errorText = await response.text();
-    throw new Error(`Gemini direct API returned an error (${response.status}): ${errorText}`);
-  }
-
-  const json = (await response.json()) as any;
-  if (
-    json.candidates &&
-    json.candidates.length > 0 &&
-    json.candidates[0].content &&
-    json.candidates[0].content.parts &&
-    json.candidates[0].content.parts.length > 0
-  ) {
-    return json.candidates[0].content.parts[0].text;
+  const last = contents[contents.length - 1];
+  if (last && last.role === "user") {
+    last.parts[0].text += `\n\n${query}`;
   } else {
-    throw new Error(`Invalid response structure from Gemini API: ${JSON.stringify(json)}`);
+    contents.push({ role: "user", parts: [{ text: query }] });
   }
+  return contents;
+}
+
+/**
+ * Direct call to Gemini's generateContent REST API.
+ * Supports multi-turn history and system instruction, with automatic fallback if a custom model returns 404.
+ */
+async function callGeminiDirect(query: string, systemPrompt: string, history?: MessageHistoryItem[]): Promise<string> {
+  const geminiApiKey = getConfiguredKey("GEMINI_API_KEY");
+  if (!geminiApiKey) {
+    throw new Error("GEMINI_API_KEY is not configured.");
+  }
+
+  const configuredModel = process.env.GEMINI_MODEL?.trim() || DEFAULT_GEMINI_MODEL;
+  const modelsToTry = configuredModel !== DEFAULT_GEMINI_MODEL
+    ? [configuredModel, DEFAULT_GEMINI_MODEL]
+    : [configuredModel];
+
+  const contents = buildGeminiContents(query, history);
+  let lastError: Error | null = null;
+
+  for (const modelName of modelsToTry) {
+    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent?key=${geminiApiKey}`;
+    console.log(`Sending context to Gemini direct API (${modelName})...`);
+
+    const response = await fetch(endpoint, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        systemInstruction: {
+          parts: [
+            {
+              text: systemPrompt,
+            },
+          ],
+        },
+        contents,
+        generationConfig: {
+          temperature: 0.25,
+        },
+      }),
+    });
+
+    if (!response.ok) {
+      const errorText = await response.text();
+      lastError = new Error(`Gemini direct API (${modelName}) returned an error (${response.status}): ${errorText}`);
+      if (response.status === 404 && modelName !== DEFAULT_GEMINI_MODEL) {
+        console.warn(`Gemini model "${modelName}" not found (404). Retrying with "${DEFAULT_GEMINI_MODEL}"...`);
+        continue;
+      }
+      throw lastError;
+    }
+
+    const json = (await response.json()) as any;
+    if (
+      json.candidates &&
+      json.candidates.length > 0 &&
+      json.candidates[0].content &&
+      json.candidates[0].content.parts &&
+      json.candidates[0].content.parts.length > 0
+    ) {
+      return json.candidates[0].content.parts[0].text;
+    } else {
+      throw new Error(`Invalid response structure from Gemini API: ${JSON.stringify(json)}`);
+    }
+  }
+
+  throw lastError || new Error("Gemini API request failed.");
 }
 
 /**
@@ -86,12 +122,14 @@ async function callGeminiDirect(query: string, systemPrompt: string, history?: M
  * Supports multi-turn conversation history.
  */
 async function callGroq(query: string, systemPrompt: string, history?: MessageHistoryItem[]): Promise<string> {
-  if (!GROQ_API_KEY) {
+  const groqApiKey = getConfiguredKey("GROQ_API_KEY");
+  if (!groqApiKey) {
     throw new Error("GROQ_API_KEY is not configured.");
   }
 
+  const groqModel = process.env.GROQ_MODEL?.trim() || DEFAULT_GROQ_MODEL;
   const endpoint = "https://api.groq.com/openai/v1/chat/completions";
-  console.log(`Sending context to Groq API (${GROQ_MODEL})...`);
+  console.log(`Sending context to Groq API (${groqModel})...`);
 
   const messages: any[] = [
     {
@@ -102,6 +140,7 @@ async function callGroq(query: string, systemPrompt: string, history?: MessageHi
 
   if (history && history.length > 0) {
     for (const item of history) {
+      if (!item.content) continue;
       messages.push({
         role: item.role === "assistant" ? "assistant" : "user",
         content: item.content,
@@ -118,10 +157,10 @@ async function callGroq(query: string, systemPrompt: string, history?: MessageHi
     method: "POST",
     headers: {
       "Content-Type": "application/json",
-      "Authorization": `Bearer ${GROQ_API_KEY}`,
+      "Authorization": `Bearer ${groqApiKey}`,
     },
     body: JSON.stringify({
-      model: GROQ_MODEL,
+      model: groqModel,
       messages,
       temperature: 0.25,
     }),
@@ -157,13 +196,13 @@ async function callLLM(
 }
 
 /**
- * Retrieves context for a query and calls Gemini (primary) or Groq (fallback) to answer it, citing sources.
+ * Retrieves context for a query and calls Gemini (primary) or Groq (fallback), returning both the answer and search hits.
  */
-export async function askQuestion(
+export async function askQuestionWithContext(
   query: string,
   repoId?: string,
   history?: MessageHistoryItem[]
-): Promise<string> {
+): Promise<{ answer: string; searchResults: SearchResult[] }> {
   console.log("Retrieving relevant code blocks and graph relations...");
   const searchResults = await hybridSearch(query, 5, repoId);
   const formattedContext = formatSearchResults(searchResults, process.cwd());
@@ -228,25 +267,29 @@ Retrieved Codebase Context:
 ${formattedContext}${analyticsContext}
 =========================================`;
 
-  // Determine provider execution order
-  const primaryProvider = (process.env.LLM_PROVIDER || "gemini") === "groq" ? "groq" : "gemini";
+  // Determine provider execution order dynamically from process.env
+  const primaryProvider = (process.env.LLM_PROVIDER || "gemini").trim().toLowerCase() === "groq" ? "groq" : "gemini";
   const fallbackProvider = primaryProvider === "gemini" ? "groq" : "gemini";
 
-  const primaryKey = primaryProvider === "groq" ? GROQ_API_KEY : GEMINI_API_KEY;
-  const fallbackKey = fallbackProvider === "groq" ? GROQ_API_KEY : GEMINI_API_KEY;
+  const geminiKey = getConfiguredKey("GEMINI_API_KEY");
+  const groqKey = getConfiguredKey("GROQ_API_KEY");
+  const primaryKey = primaryProvider === "groq" ? groqKey : geminiKey;
+  const fallbackKey = fallbackProvider === "groq" ? groqKey : geminiKey;
 
   if (primaryKey) {
     try {
-      return await callLLM(primaryProvider, query, systemPrompt, history);
+      const answer = await callLLM(primaryProvider, query, systemPrompt, history);
+      return { answer, searchResults };
     } catch (err: any) {
       console.warn(`Primary provider (${primaryProvider}) reasoning failed: ${err.message || err}`);
       if (fallbackKey) {
         console.log(`Attempting fallback reasoning via ${fallbackProvider}...`);
         try {
-          return await callLLM(fallbackProvider, query, systemPrompt, history);
+          const answer = await callLLM(fallbackProvider, query, systemPrompt, history);
+          return { answer, searchResults };
         } catch (fallbackErr: any) {
           throw new Error(
-            `Both primary (${primaryProvider}) and fallback (${fallbackProvider}) reasoning failed.\nFallback Error: ${fallbackErr.message || fallbackErr}`
+            `Both primary (${primaryProvider}) and fallback (${fallbackProvider}) reasoning failed.\nPrimary Error: ${err.message || err}\nFallback Error: ${fallbackErr.message || fallbackErr}`
           );
         }
       }
@@ -254,10 +297,23 @@ ${formattedContext}${analyticsContext}
     }
   } else if (fallbackKey) {
     console.log(`Primary provider (${primaryProvider}) key is missing. Falling back to ${fallbackProvider} directly...`);
-    return await callLLM(fallbackProvider, query, systemPrompt, history);
+    const answer = await callLLM(fallbackProvider, query, systemPrompt, history);
+    return { answer, searchResults };
   }
 
   throw new Error(
     "No LLM API keys found. Please configure GEMINI_API_KEY or GROQ_API_KEY in your environment/dotenv file."
   );
+}
+
+/**
+ * Retrieves context for a query and calls Gemini (primary) or Groq (fallback) to answer it, citing sources.
+ */
+export async function askQuestion(
+  query: string,
+  repoId?: string,
+  history?: MessageHistoryItem[]
+): Promise<string> {
+  const { answer } = await askQuestionWithContext(query, repoId, history);
+  return answer;
 }

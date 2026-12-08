@@ -2,9 +2,11 @@ import * as dotenv from "dotenv";
 
 dotenv.config();
 
-const GEMINI_API_KEY = process.env.GEMINI_API_KEY;
-const VOYAGE_API_KEY = process.env.VOYAGE_API_KEY;
-const OPENAI_API_KEY = process.env.OPENAI_API_KEY;
+function getConfiguredKey(name: string): string | undefined {
+  const val = process.env[name]?.trim();
+  if (!val || /^your_/i.test(val)) return undefined;
+  return val;
+}
 
 /**
  * Computes embeddings for an array of texts.
@@ -13,11 +15,15 @@ const OPENAI_API_KEY = process.env.OPENAI_API_KEY;
 export async function getEmbeddings(texts: string[]): Promise<number[][]> {
   if (texts.length === 0) return [];
 
+  const geminiApiKey = getConfiguredKey("GEMINI_API_KEY");
+  const voyageApiKey = getConfiguredKey("VOYAGE_API_KEY");
+  const openaiApiKey = getConfiguredKey("OPENAI_API_KEY");
+
   // 1. Try Gemini Embeddings if API key is present
-  if (GEMINI_API_KEY) {
+  if (geminiApiKey) {
     try {
       const response = await fetch(
-        `https://generativelanguage.googleapis.com/v1beta/models/gemini-embedding-001:batchEmbedContents?key=${GEMINI_API_KEY}`,
+        `https://generativelanguage.googleapis.com/v1beta/models/gemini-embedding-001:batchEmbedContents?key=${geminiApiKey}`,
         {
           method: "POST",
           headers: {
@@ -49,13 +55,13 @@ export async function getEmbeddings(texts: string[]): Promise<number[][]> {
   }
 
   // 2. Try Voyage AI if API key is present
-  if (VOYAGE_API_KEY) {
+  if (voyageApiKey) {
     try {
       const response = await fetch("https://api.voyageai.com/v1/embeddings", {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          "Authorization": `Bearer ${VOYAGE_API_KEY}`,
+          "Authorization": `Bearer ${voyageApiKey}`,
         },
         body: JSON.stringify({
           input: texts,
@@ -76,13 +82,13 @@ export async function getEmbeddings(texts: string[]): Promise<number[][]> {
   }
 
   // 3. Fallback to OpenAI if API key is present
-  if (OPENAI_API_KEY) {
+  if (openaiApiKey) {
     try {
       const response = await fetch("https://api.openai.com/v1/embeddings", {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          "Authorization": `Bearer ${OPENAI_API_KEY}`,
+          "Authorization": `Bearer ${openaiApiKey}`,
         },
         body: JSON.stringify({
           input: texts,
@@ -103,7 +109,7 @@ export async function getEmbeddings(texts: string[]): Promise<number[][]> {
   }
 
   // 4. Fallback to Mock Embeddings for testing purposes
-  const mockDim = GEMINI_API_KEY ? 768 : (VOYAGE_API_KEY || OPENAI_API_KEY ? 1536 : 768);
+  const mockDim = geminiApiKey ? 768 : (voyageApiKey || openaiApiKey ? 1536 : 768);
   console.warn(
     `[WARNING] No active embedding API keys found in environment. Generating mock embeddings (${mockDim}-dim) for testing.`
   );

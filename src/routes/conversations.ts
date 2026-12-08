@@ -1,8 +1,17 @@
 import { FastifyInstance } from "fastify";
 import { executeQuery, getConversations, getConversationMessages, createConversation, deleteConversation, createMessage, DbConversation, DbMessage } from "../db/mysql.js";
-import { askQuestion } from "../qa/reasoner.js";
-import { hybridSearch } from "../retriever/search.js";
+import { askQuestionWithContext } from "../qa/reasoner.js";
 import { createConversationSchema, createMessageSchema } from "../schemas/index.js";
+
+function safeParseRefs(raw: string | null | undefined): any[] {
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
 
 export default async function conversationRoutes(server: FastifyInstance) {
 
@@ -65,7 +74,7 @@ export default async function conversationRoutes(server: FastifyInstance) {
         id: m.id,
         role: m.role,
         content: m.content,
-        refs: m.refs ? JSON.parse(m.refs) : []
+        refs: safeParseRefs(m.refs)
       }));
 
       return { success: true, messages };
@@ -104,6 +113,9 @@ export default async function conversationRoutes(server: FastifyInstance) {
         content: m.content
       }));
 
+      // Run AI QA Engine with history context before persisting messages so failed requests do not corrupt history
+      const { answer, searchResults } = await askQuestionWithContext(query, repoId, recentHistory);
+
       // Save user query message
       const userMsgId = "msg_" + Math.random().toString(36).substring(2, 11);
       const userDbMsg: DbMessage = {
@@ -116,13 +128,9 @@ export default async function conversationRoutes(server: FastifyInstance) {
       };
       await createMessage(userDbMsg);
 
-      // Run AI QA Engine with history context
-      const answer = await askQuestion(query, repoId, recentHistory);
-
-      // Extract citations
+      // Extract citations from the already-retrieved search results
       const seen = new Set<string>();
       const citations: any[] = [];
-      const searchResults = await hybridSearch(query, 5, repoId);
 
       // 1. Try Context #N regex
       const refRegex = /\[Context #(\d+)\]/g;
@@ -144,7 +152,7 @@ export default async function conversationRoutes(server: FastifyInstance) {
       }
 
       // 2. Try file path pattern matching in answer
-      const fileRegex = /\b([\w.\-/\\\\]+\.(?:ts|tsx|js|jsx|json|md|py|go|java|c|cpp|cs|html|css|sql|sh))(?::(\d+)(?:-(\d+))?)?\b/gi;
+      const fileRegex = /\b([\w.\-/\\]+\.(?:ts|tsx|js|jsx|json|md|py|go|java|c|cpp|cs|html|css|sql|sh))(?::(\d+)(?:-(\d+))?)?\b/gi;
       while ((match = fileRegex.exec(answer)) !== null) {
         const file = match[1];
         const start = match[2] || "1";
