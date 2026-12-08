@@ -77,27 +77,72 @@ export interface DbMessage {
 }
 
 /**
+ * Helper to parse and sanitize MySQL configuration from environment variables or DATABASE_URL.
+ */
+export function getDbConfig(): mysql.PoolOptions {
+  let host = process.env.MYSQL_HOST || "127.0.0.1";
+  let port = parseInt(process.env.MYSQL_PORT || "3306", 10);
+  let user = process.env.MYSQL_USER || "root";
+  let password = process.env.MYSQL_PASSWORD || "";
+  let database = process.env.MYSQL_DATABASE || "cip_db";
+  let ssl: any = undefined;
+
+  const url = process.env.DATABASE_URL || process.env.MYSQL_URL || process.env.MYSQL_URI;
+  if (url) {
+    try {
+      const cleanUrl = url.trim().replace(/^['"]|['"]$/g, "");
+      const parsed = new URL(cleanUrl.startsWith("mysql://") || cleanUrl.startsWith("mysqls://") ? cleanUrl : `mysql://${cleanUrl}`);
+      if (parsed.hostname) host = parsed.hostname;
+      if (parsed.port) port = parseInt(parsed.port, 10);
+      if (parsed.username) user = decodeURIComponent(parsed.username);
+      if (parsed.password) password = decodeURIComponent(parsed.password);
+      if (parsed.pathname && parsed.pathname.length > 1) {
+        database = decodeURIComponent(parsed.pathname.slice(1).split("?")[0]);
+      }
+    } catch (e) {
+      console.warn("Could not parse DATABASE_URL / MYSQL_URL, falling back to individual variables:", e);
+    }
+  }
+
+  // Clean and sanitize string values
+  host = (host || "127.0.0.1").trim().replace(/^['"]|['"]$/g, "").replace(/^mysql:\/\//, "").replace(/^https?:\/\//, "");
+  if (host.includes(":")) {
+    const parts = host.split(":");
+    host = parts[0];
+    if (parts[1] && !isNaN(parseInt(parts[1], 10))) {
+      port = parseInt(parts[1], 10);
+    }
+  }
+  user = (user || "root").trim().replace(/^['"]|['"]$/g, "");
+  password = typeof password === "string" ? password.trim().replace(/^['"]|['"]$/g, "") : password;
+  database = (database || "cip_db").trim().replace(/^['"]|['"]$/g, "");
+
+  const isLocal = host === "127.0.0.1" || host === "localhost";
+  if (process.env.MYSQL_SSL === "true" || !isLocal) {
+    ssl = {
+      rejectUnauthorized: false
+    };
+  }
+
+  return {
+    host,
+    port,
+    user,
+    password,
+    database,
+    ssl,
+    waitForConnections: true,
+    connectionLimit: 15,
+    queueLimit: 0,
+  };
+}
+
+/**
  * Returns the active connection pool, initializing it if necessary.
  */
 export function getPool(): mysql.Pool {
   if (!pool) {
-    const config: mysql.PoolOptions = {
-      host: process.env.MYSQL_HOST || "127.0.0.1",
-      port: parseInt(process.env.MYSQL_PORT || "3306", 10),
-      user: process.env.MYSQL_USER || "root",
-      password: process.env.MYSQL_PASSWORD || "",
-      database: process.env.MYSQL_DATABASE || "cip_db",
-      waitForConnections: true,
-      connectionLimit: 15,
-      queueLimit: 0,
-    };
-
-    if (process.env.MYSQL_SSL === "true" || (config.host !== "127.0.0.1" && config.host !== "localhost")) {
-      config.ssl = {
-        rejectUnauthorized: false
-      };
-    }
-
+    const config = getDbConfig();
     pool = mysql.createPool(config);
   }
   return pool;
@@ -117,25 +162,28 @@ export async function executeQuery(sql: string, params?: any[]): Promise<any> {
  * and builds all tables in the correct dependency order.
  */
 export async function initDb(): Promise<void> {
-  const host = process.env.MYSQL_HOST || "127.0.0.1";
-  const port = parseInt(process.env.MYSQL_PORT || "3306", 10);
-  const user = process.env.MYSQL_USER || "root";
-  const password = process.env.MYSQL_PASSWORD || "";
-  const database = process.env.MYSQL_DATABASE || "cip_db";
+  const config = getDbConfig();
+  const { host, port, user, password, database } = config;
 
   console.log(`Connecting to MySQL on ${host}:${port} to ensure database "${database}" exists...`);
 
-  const connectionConfig: mysql.ConnectionOptions = { host, port, user, password };
-  if (process.env.MYSQL_SSL === "true" || (host !== "127.0.0.1" && host !== "localhost")) {
-    connectionConfig.ssl = {
-      rejectUnauthorized: false
-    };
-  }
+  const connectionConfig: mysql.ConnectionOptions = { 
+    host, 
+    port, 
+    user, 
+    password,
+    ssl: config.ssl 
+  };
 
-  // Establish baseline connection without database target to verify creation
-  const tempConn = await mysql.createConnection(connectionConfig);
-  await tempConn.query(`CREATE DATABASE IF NOT EXISTS \`${database}\``);
-  await tempConn.end();
+  // Try creating database if permissions allow (e.g. local MySQL or admin instances)
+  try {
+    const tempConn = await mysql.createConnection(connectionConfig);
+    await tempConn.query(`CREATE DATABASE IF NOT EXISTS \`${database}\``);
+    await tempConn.end();
+  } catch (err: any) {
+    // In managed cloud providers (like Aiven/AWS RDS/Clever Cloud), database is pre-created and user may not have CREATE DATABASE permissions
+    console.log(`Note: Database pre-check skipped or pre-created (${err.message || err.code}). Connecting directly to pool...`);
+  }
 
   console.log("MySQL database verified. Seeding tables...");
 

@@ -344,58 +344,116 @@ export default async function analyticsRoutes(server: FastifyInstance) {
         }
       });
 
-      // Detect Database tables / models
+      // Detect Database tables / models / ORM entities / schemas
       const databaseModels: any[] = [];
       const seenModels = new Set<string>();
 
       nodes.forEach((n: any) => {
         const content = n.content || "";
-        const filePath = n.filePath || "";
+        const rawFilePath = n.filePath || "";
+        const normalizedPath = rawFilePath.replace(/\\/g, "/").toLowerCase();
+        const nodeName = n.name || "";
+        const nodeType = n.type || "";
 
-        // Check SQL CREATE TABLE
+        // 1. Check SQL CREATE TABLE (in .sql files or embedded strings)
         const sqlTableMatches = content.matchAll(/CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?`?([a-zA-Z0-9_]+)`?/gi);
         for (const tm of sqlTableMatches) {
           const tableName = tm[1];
-          if (!seenModels.has(tableName)) {
-            seenModels.add(tableName);
+          if (tableName && !seenModels.has(tableName.toLowerCase())) {
+            seenModels.add(tableName.toLowerCase());
             databaseModels.push({
               id: `${n.id}:${tableName}`,
               name: tableName,
               type: "sql-table",
-              filePath: filePath
+              filePath: rawFilePath
             });
           }
         }
 
-        // Check Prisma model
+        // 2. Check Prisma models
         const prismaMatches = content.matchAll(/model\s+([A-Za-z0-9_]+)\s+\{/g);
         for (const pm of prismaMatches) {
           const modelName = pm[1];
-          if (!seenModels.has(modelName)) {
-            seenModels.add(modelName);
+          if (modelName && !seenModels.has(modelName.toLowerCase())) {
+            seenModels.add(modelName.toLowerCase());
             databaseModels.push({
               id: `${n.id}:${modelName}`,
               name: modelName,
               type: "prisma-model",
-              filePath: filePath
+              filePath: rawFilePath
             });
           }
         }
 
-        // Check Mongoose/TypeORM/Drizzle Schema
-        const isModelFile = n.type === "file" && (filePath.includes("models/") || filePath.includes("schemas/") || filePath.includes("entities/") || filePath.includes("db/"));
-        const containsSchemaDef = content.includes("Schema(") || content.includes("defineTable(") || content.includes("Entity(") || content.includes("mysqlTable(");
+        // 3. Check Drizzle, Mongoose, Sequelize table definitions in JS/TS
+        const drizzleMatches = content.matchAll(/(?:export\s+const\s+)?([a-zA-Z0-9_]+)\s*=\s*(?:mysqlTable|pgTable|sqliteTable|defineTable)\s*\(\s*["'`]?([a-zA-Z0-9_]+)["'`]?/gi);
+        for (const dm of drizzleMatches) {
+          const tableName = dm[2] || dm[1];
+          if (tableName && !seenModels.has(tableName.toLowerCase())) {
+            seenModels.add(tableName.toLowerCase());
+            databaseModels.push({
+              id: `${n.id}:${tableName}`,
+              name: tableName,
+              type: "drizzle-table",
+              filePath: rawFilePath
+            });
+          }
+        }
 
-        if (isModelFile && (n.type === "class" || containsSchemaDef)) {
-          const modelName = n.name || filePath.split(/[/\\]/).pop()?.replace(/\.[jt]sx?$/, "") || "Model";
-          if (!seenModels.has(modelName)) {
-            seenModels.add(modelName);
+        const mongooseMatches = content.matchAll(/(?:export\s+const\s+)?([a-zA-Z0-9_]+)\s*=\s*(?:mongoose\.)?model\s*\(\s*["'`]?([a-zA-Z0-9_]+)["'`]?/gi);
+        for (const mm of mongooseMatches) {
+          const modelName = mm[2] || mm[1];
+          if (modelName && !seenModels.has(modelName.toLowerCase())) {
+            seenModels.add(modelName.toLowerCase());
+            databaseModels.push({
+              id: `${n.id}:${modelName}`,
+              name: modelName,
+              type: "mongoose-schema",
+              filePath: rawFilePath
+            });
+          }
+        }
+
+        // 4. Check DB Entities, Interfaces & Model Classes
+        const isDbPath = normalizedPath.includes("/models/") || 
+                         normalizedPath.includes("/schemas/") || 
+                         normalizedPath.includes("/entities/") || 
+                         normalizedPath.includes("/db/") || 
+                         normalizedPath.includes("/database/") ||
+                         normalizedPath.endsWith(".prisma") ||
+                         normalizedPath.endsWith(".sql");
+        
+        if (nodeType === "interface" || nodeType === "class") {
+          const isDbEntity = /^Db[A-Z]/.test(nodeName) || 
+                             /Model$/.test(nodeName) || 
+                             /Entity$/.test(nodeName) || 
+                             /Schema$/.test(nodeName) || 
+                             (isDbPath && /^[A-Z]/.test(nodeName));
+          if (isDbEntity && !seenModels.has(nodeName.toLowerCase())) {
+            seenModels.add(nodeName.toLowerCase());
             databaseModels.push({
               id: n.id,
-              name: modelName,
-              type: isModelFile ? "collection" : "table",
-              filePath: filePath
+              name: nodeName,
+              type: nodeType === "interface" ? "interface-entity" : "orm-entity",
+              filePath: rawFilePath
             });
+          }
+        }
+
+        // 5. Check Python Django/SQLAlchemy models
+        if (content.includes("models.Model") || content.includes("__tablename__")) {
+          const pyModelMatches = content.matchAll(/class\s+([A-Za-z0-9_]+)\s*\([^)]*Model[^)]*\):/g);
+          for (const pym of pyModelMatches) {
+            const mName = pym[1];
+            if (mName && !seenModels.has(mName.toLowerCase())) {
+              seenModels.add(mName.toLowerCase());
+              databaseModels.push({
+                id: `${n.id}:${mName}`,
+                name: mName,
+                type: "django-model",
+                filePath: rawFilePath
+              });
+            }
           }
         }
       });

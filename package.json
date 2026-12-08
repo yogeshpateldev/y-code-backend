@@ -5,9 +5,11 @@
   "type": "module",
   "main": "dist/index.js",
   "scripts": {
+    "dev": "tsx watch src/server.ts",
     "build": "tsc",
     "start": "node dist/server.js",
     "cli": "tsx src/cli.ts",
+    "db:init": "tsx src/scripts/init-db.ts",
     "create-admin": "node create-admin.js"
   },
   "dependencies": {
